@@ -1,0 +1,138 @@
+name: Build NGK 4.3.1 BakaSU
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Target device"
+        required: true
+        default: "beryllium"
+        type: choice
+        options:
+          - beryllium
+          - dipper
+      touch_fw:
+        description: "Touch firmware variant (beryllium only)"
+        required: true
+        default: "10.3.7"
+        type: choice
+        options:
+          - "10.3.7"
+          - "9.1.24"
+      dts_variant:
+        description: "SELinux DTS variant"
+        required: true
+        default: "SE"
+        type: choice
+        options:
+          - SE
+          - NSE
+
+jobs:
+  build:
+    name: Build NGK 4.3.1 (${{ inputs.device }} - ${{ inputs.dts_variant }})
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout NGK (ngk-431-bakasu)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install compatible host build dependencies (Ubuntu 24.04)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc \
+            bison \
+            build-essential \
+            cpio \
+            curl \
+            flex \
+            git \
+            kmod \
+            libelf-dev \
+            libncurses-dev \
+            libssl-dev \
+            lld \
+            python3 \
+            python-is-python3 \
+            rsync \
+            unzip \
+            wget \
+            xz-utils \
+            zip \
+            zstd
+
+      - name: Clone Proton Clang toolchain
+        run: |
+          git clone --depth=1 https://github.com/kdrag0n/proton-clang.git "${{ runner.temp }}/proton-clang"
+          "${{ runner.temp }}/proton-clang/bin/clang" --version
+          "${{ runner.temp }}/proton-clang/bin/aarch64-linux-gnu-ld" --version
+
+      - name: Integrate BakaSU (patch + setup.sh)
+        run: |
+          chmod +x setup-bakasu.sh
+          bash setup-bakasu.sh
+
+      - name: Prepare device variants & compile kernel
+        env:
+          ARCH: arm64
+          SUBARCH: arm64
+          KBUILD_BUILD_USER: Shiki
+          KBUILD_BUILD_HOST: GitHub-Actions
+          CLANG_DIR: ${{ runner.temp }}/proton-clang
+        run: |
+          export PATH="${CLANG_DIR}/bin:${PATH}"
+          export LD_LIBRARY_PATH="${CLANG_DIR}/lib:${LD_LIBRARY_PATH:-}"
+
+          if [ "${{ inputs.device }}" = "beryllium" ]; then
+            DEFCONFIG="nogravity_defconfig"
+            cp -f "firmware/touch_fw_variant/${{ inputs.touch_fw }}"/* firmware/
+          else
+            DEFCONFIG="nogravity-dipper_defconfig"
+          fi
+
+          if [ -d "arch/arm64/boot/dts/qcom/SE_NSE/${{ inputs.dts_variant }}" ]; then
+            cp -f "arch/arm64/boot/dts/qcom/SE_NSE/${{ inputs.dts_variant }}"/* arch/arm64/boot/dts/qcom/
+          fi
+
+          make O=out ARCH=arm64 "${DEFCONFIG}"
+
+          make -j"$(nproc --all)" O=out \
+            ARCH=arm64 \
+            CC=clang \
+            CROSS_COMPILE="${CLANG_DIR}/bin/aarch64-linux-gnu-" \
+            CROSS_COMPILE_ARM32="${CLANG_DIR}/bin/arm-linux-gnueabi-"
+
+          ls -lh out/arch/arm64/boot/Image.gz-dtb
+
+      - name: Package AnyKernel3 flashable zip
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git "${{ runner.temp }}/AnyKernel3"
+          cd "${{ runner.temp }}/AnyKernel3"
+          rm -rf .git .github README.md
+
+          sed -i 's/do.devicecheck=1/do.devicecheck=1/' anykernel.sh
+          sed -i 's/device.name1=.*/device.name1=${{ inputs.device }}/' anykernel.sh
+          sed -i 's/device.name2=.*/device.name2=/' anykernel.sh
+          sed -i 's/device.name3=.*/device.name3=/' anykernel.sh
+          sed -i 's/device.name4=.*/device.name4=/' anykernel.sh
+          sed -i 's/device.name5=.*/device.name5=/' anykernel.sh
+          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|' anykernel.sh
+          sed -i 's/is_slot_device=0;/is_slot_device=auto;/' anykernel.sh
+
+          cp "${{ github.workspace }}/out/arch/arm64/boot/Image.gz-dtb" .
+          ZIP_NAME="NGK-4.3.1-BakaSU-${{ inputs.device }}-${{ inputs.dts_variant }}-$(date +%Y%m%d-%H%M).zip"
+          zip -r9 "${{ runner.temp }}/${ZIP_NAME}" . -x '*.git*'
+          echo "ZIP_PATH=${{ runner.temp }}/${ZIP_NAME}" >> "$GITHUB_ENV"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload flashable zip & Image.gz-dtb
+        uses: actions/upload-artifact@v4
+        with:
+          name: NGK-4.3.1-BakaSU-${{ inputs.device }}-${{ inputs.dts_variant }}
+          path: |
+            ${{ env.ZIP_PATH }}
+            out/arch/arm64/boot/Image.gz-dtb
+          retention-days: 14
