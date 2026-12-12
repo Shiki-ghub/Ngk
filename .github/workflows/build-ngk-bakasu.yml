@@ -19,6 +19,26 @@ on:
         options:
           - SE
           - NSE
+      localversion:
+        description: "Kernel LOCALVERSION (contoh: -perf, kosongkan jika hanya 4.9.337)"
+        required: false
+        default: "-perf"
+        type: string
+      build_user:
+        description: "KBUILD_BUILD_USER (pengganti Shiki)"
+        required: true
+        default: "builder"
+        type: string
+      build_host:
+        description: "KBUILD_BUILD_HOST (pengganti GitHub-Actions)"
+        required: true
+        default: "mi-server"
+        type: string
+      build_timestamp:
+        description: "Tanggal build kernel (default sesuai patch keamanan 2020-12-01)"
+        required: true
+        default: "Tue Dec  1 08:00:00 CST 2020"
+        type: string
 
 jobs:
   build:
@@ -73,8 +93,9 @@ jobs:
         env:
           ARCH: arm64
           SUBARCH: arm64
-          KBUILD_BUILD_USER: Shiki
-          KBUILD_BUILD_HOST: GitHub-Actions
+          KBUILD_BUILD_USER: ${{ inputs.build_user }}
+          KBUILD_BUILD_HOST: ${{ inputs.build_host }}
+          KBUILD_BUILD_TIMESTAMP: ${{ inputs.build_timestamp }}
           CLANG_DIR: ${{ runner.temp }}/proton-clang
         run: |
           export PATH="${CLANG_DIR}/bin:${PATH}"
@@ -85,7 +106,16 @@ jobs:
             cp -f "arch/arm64/boot/dts/qcom/SE_NSE/${{ inputs.dts_variant }}"/* arch/arm64/boot/dts/qcom/
           fi
 
+          # Hilangkan suffix -g<hash> dan -dirty dari versi kernel
+          touch .scmversion
+
           make O=out ARCH=arm64 nogravity_defconfig
+
+          # Hapus nama NoGravityKernel-v4.3.1 dan matikan auto git hash
+          ./scripts/config --file out/.config \
+            --set-str LOCALVERSION "${{ inputs.localversion }}" \
+            --disable LOCALVERSION_AUTO
+          make O=out ARCH=arm64 olddefconfig
 
           make -j"$(nproc --all)" O=out \
             ARCH=arm64 \
