@@ -1,8 +1,16 @@
-name: Build NGK 4.3.1 BakaSU (Poco F1)
+name: Build NGK 4.3.1 ReSukiSU / BakaSU (Poco F1)
 
 on:
   workflow_dispatch:
     inputs:
+      ksu_variant:
+        description: "KernelSU variant (resukisu = fork Shiki-ghub/ReSukiSU)"
+        required: true
+        default: "resukisu"
+        type: choice
+        options:
+          - resukisu
+          - bakasu
       touch_fw:
         description: "Touch firmware variant (Poco F1 / beryllium)"
         required: true
@@ -25,12 +33,12 @@ on:
         default: "-perf"
         type: string
       build_user:
-        description: "KBUILD_BUILD_USER (pengganti Shiki)"
+        description: "KBUILD_BUILD_USER"
         required: true
         default: "builder"
         type: string
       build_host:
-        description: "KBUILD_BUILD_HOST (pengganti GitHub-Actions)"
+        description: "KBUILD_BUILD_HOST"
         required: true
         default: "mi-server"
         type: string
@@ -42,14 +50,14 @@ on:
 
 jobs:
   build:
-    name: Build NGK 4.3.1 BakaSU (beryllium - ${{ inputs.touch_fw }} - ${{ inputs.dts_variant }})
+    name: Build NGK 4.3.1 ${{ inputs.ksu_variant }} (beryllium - ${{ inputs.touch_fw }} - ${{ inputs.dts_variant }})
     runs-on: ubuntu-22.04
 
     steps:
-      - name: Checkout NGK (ngk-431-bakasu)
+      - name: Checkout NGK (ngk-431-${{ inputs.ksu_variant }})
         uses: actions/checkout@v4
         with:
-          ref: ngk-431-bakasu
+          ref: ngk-431-${{ inputs.ksu_variant }}
           fetch-depth: 1
 
       - name: Install compatible host build dependencies (Ubuntu 22.04)
@@ -84,10 +92,11 @@ jobs:
           "${{ runner.temp }}/proton-clang/bin/clang" --version
           "${{ runner.temp }}/proton-clang/bin/aarch64-linux-gnu-ld" --version
 
-      - name: Integrate BakaSU (patch + setup.sh)
+      - name: Integrate ${{ inputs.ksu_variant }} (patch + source)
         run: |
-          chmod +x setup-bakasu.sh
-          bash setup-bakasu.sh
+          SCRIPT="setup-${{ inputs.ksu_variant }}.sh"
+          chmod +x "${SCRIPT}"
+          bash "${SCRIPT}"
 
       - name: Prepare Poco F1 variants & compile kernel
         env:
@@ -132,7 +141,7 @@ jobs:
           rm -rf .git .github README.md LICENSE
 
           cp "${{ github.workspace }}/out/arch/arm64/boot/Image.gz-dtb" .
-          ZIP_NAME="NGK-4.3.1-BakaSU-beryllium-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}-$(date +%Y%m%d-%H%M).zip"
+          ZIP_NAME="NGK-4.3.1-${{ inputs.ksu_variant }}-beryllium-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}-$(date +%Y%m%d-%H%M).zip"
           zip -r9 "${{ runner.temp }}/${ZIP_NAME}" . -x '*.git*'
           echo "ZIP_PATH=${{ runner.temp }}/${ZIP_NAME}" >> "$GITHUB_ENV"
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
@@ -140,7 +149,7 @@ jobs:
       - name: Upload flashable zip & Image.gz-dtb
         uses: actions/upload-artifact@v4
         with:
-          name: NGK-4.3.1-BakaSU-beryllium-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}
+          name: NGK-4.3.1-${{ inputs.ksu_variant }}-beryllium-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}
           path: |
             ${{ env.ZIP_PATH }}
             out/arch/arm64/boot/Image.gz-dtb
