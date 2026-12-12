@@ -23,7 +23,7 @@ on:
 jobs:
   build:
     name: Build NGK 4.3.1 BakaSU (beryllium - ${{ inputs.touch_fw }} - ${{ inputs.dts_variant }})
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout NGK (ngk-431-bakasu)
@@ -32,7 +32,7 @@ jobs:
           ref: ngk-431-bakasu
           fetch-depth: 1
 
-      - name: Install compatible host build dependencies (Ubuntu 24.04)
+      - name: Install compatible host build dependencies (Ubuntu 22.04)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -45,6 +45,7 @@ jobs:
             git \
             kmod \
             libelf-dev \
+            libncurses5 \
             libncurses-dev \
             libssl-dev \
             lld \
@@ -96,18 +97,9 @@ jobs:
 
       - name: Package AnyKernel3 flashable zip
         run: |
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git "${{ runner.temp }}/AnyKernel3"
+          git clone --depth=1 https://github.com/Shiki-ghub/AnyKernel3.git "${{ runner.temp }}/AnyKernel3"
           cd "${{ runner.temp }}/AnyKernel3"
-          rm -rf .git .github README.md
-
-          sed -i 's/do.devicecheck=1/do.devicecheck=1/' anykernel.sh
-          sed -i 's/device.name1=.*/device.name1=beryllium/' anykernel.sh
-          sed -i 's/device.name2=.*/device.name2=PocoF1/' anykernel.sh
-          sed -i 's/device.name3=.*/device.name3=/' anykernel.sh
-          sed -i 's/device.name4=.*/device.name4=/' anykernel.sh
-          sed -i 's/device.name5=.*/device.name5=/' anykernel.sh
-          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|' anykernel.sh
-          sed -i 's/is_slot_device=0;/is_slot_device=auto;/' anykernel.sh
+          rm -rf .git .github README.md LICENSE
 
           cp "${{ github.workspace }}/out/arch/arm64/boot/Image.gz-dtb" .
           ZIP_NAME="NGK-4.3.1-BakaSU-beryllium-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}-$(date +%Y%m%d-%H%M).zip"
