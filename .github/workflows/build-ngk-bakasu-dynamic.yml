@@ -207,59 +207,47 @@ jobs:
           else:
               print(f"[OK] PF_MEMSTALL sudah ada di {sched_path}")
 
-          # 3. Patch SELinux A15 (upstream 900f83cf376b / crDroid e29ceb29):
-          #    ignore unknown extended permissions alih-alih BUG() panic
+          # 3. Patch SELinux A15: ignore unknown extended permissions (upstream 900f83cf / crDroid e29ceb29)
           selinux_path = "security/selinux/ss/services.c"
           with open(selinux_path, "r", encoding="utf-8") as f:
               selinux_c = f.read()
 
           if "SELinux: unknown extended permission" not in selinux_c:
-              fn_marker = "void services_compute_xperms_decision("
-              fn_start = selinux_c.find(fn_marker)
-              if fn_start == -1:
+              fn_match = re.search(
+                  r'(void\s+services_compute_xperms_decision\s*\([\s\S]*?\n\})',
+                  selinux_c,
+              )
+              if not fn_match:
                   raise SystemExit(f"[ERROR] Fungsi services_compute_xperms_decision tidak ditemukan di {selinux_path}")
 
-              # Cari akhir fungsi services_compute_xperms_decision (kurung kurawal penutup di kolom 0)
-              fn_end = selinux_c.find("\n}\n", fn_start)
-              if fn_end == -1:
-                  raise SystemExit(f"[ERROR] Akhir fungsi services_compute_xperms_decision tidak ditemukan di {selinux_path}")
-              fn_end += 3
-
-              fn_body = selinux_c[fn_start:fn_end]
-              bug_pattern = r'\t\} else \{\n\t\tBUG\(\);\n\t\}'
-              matches = list(re.finditer(bug_pattern, fn_body))
+              fn_body = fn_match.group(1)
+              bug_pattern = re.compile(r'([ \t]*)BUG\(\);')
+              matches = list(bug_pattern.finditer(fn_body))
               if len(matches) != 2:
                   raise SystemExit(
-                      f"[ERROR] Diharapkan 2 blok 'else {{ BUG(); }}' di services_compute_xperms_decision, ditemukan {len(matches)}"
+                      f"[ERROR] Diharapkan 2 pemanggilan BUG() di services_compute_xperms_decision, ditemukan {len(matches)}"
                   )
 
-              repl1 = (
-                  '\t} else {\n'
-                  '\t\tpr_warn_once(\n'
-                  '\t\t\t"SELinux: unknown extended permission (%u) will be ignored\\n",\n'
-                  '\t\t\tnode->datum.u.xperms->specified);\n'
-                  '\t\treturn;\n'
-                  '\t}'
-              )
-              repl2 = (
-                  '\t} else {\n'
-                  '\t\tpr_warn_once("SELinux: unknown specified key (%u)\\n",\n'
-                  '\t\t\t     node->key.specified);\n'
-                  '\t}'
-              )
+              replacements = [
+                  'pr_warn_once(\n\t\t\t"SELinux: unknown extended permission (%u) will be ignored\\n",\n\t\t\tnode->datum.u.xperms->specified);\n\t\treturn;',
+                  'pr_warn_once("SELinux: unknown specified key (%u)\\n",\n\t\t\t     node->key.specified);',
+              ]
 
-              fn_body_patched = re.sub(bug_pattern, repl1, fn_body, count=1)
-              fn_body_patched = re.sub(bug_pattern, repl2, fn_body_patched, count=1)
+              patched_fn = fn_body
+              for idx in (1, 0):
+                  m = matches[idx]
+                  indent = m.group(1)
+                  patched_fn = patched_fn[:m.start()] + indent + replacements[idx] + patched_fn[m.end():]
 
-              selinux_c = selinux_c[:fn_start] + fn_body_patched + selinux_c[fn_end:]
+              selinux_c = selinux_c[:fn_match.start()] + patched_fn + selinux_c[fn_match.end():]
               with open(selinux_path, "w", encoding="utf-8") as f:
                   f.write(selinux_c)
               print(f"[PATCHED] Applied SELinux ignore unknown extended permissions (e29ceb29) in {selinux_path}")
           else:
-              print(f"[OK] Patch SELinux unknown extended permissions sudah ada di {selinux_path}")
+              print(f"[OK] SELinux ignore unknown extended permissions sudah ada di {selinux_path}")
           EOF
 
-          echo "=== Verifikasi Diff DTS, sched.h, dan SELinux ==="
+          echo "=== Verifikasi Diff DTS, sched.h, & SELinux ==="
           git diff -- arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi include/linux/sched.h security/selinux/ss/services.c
 
       - name: Patch defconfig and compile Image.gz-dtb
