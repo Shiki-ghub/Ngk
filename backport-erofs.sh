@@ -34,14 +34,18 @@ cp -f "$TMP_DIR/lib/decompress_unlz4.c" lib/decompress_unlz4.c
 cp -f "$TMP_DIR/crypto/lz4.c" crypto/lz4.c
 cp -f "$TMP_DIR/crypto/lz4hc.c" crypto/lz4hc.c
 
-echo "=== [3/5] Backporting smp_cond_load_relaxed() and atomic_cond_read_relaxed() ==="
+echo "=== [3/5] Backporting smp_cond_load_relaxed & atomic_cond_read_relaxed ==="
 python3 - <<'EOF'
-# 1. include/asm-generic/barrier.h: tambahkan smp_cond_load_relaxed()
+# 1. include/asm-generic/barrier.h: tambah smp_cond_load_relaxed()
 barrier_path = "include/asm-generic/barrier.h"
 with open(barrier_path, "r", encoding="utf-8") as f:
     barrier_h = f.read()
 
 if "smp_cond_load_relaxed" not in barrier_h:
+    anchor = "#ifndef smp_cond_load_acquire"
+    if anchor not in barrier_h:
+        raise SystemExit(f"[ERROR] Anchor '{anchor}' tidak ditemukan di {barrier_path}")
+
     relaxed_macro = (
         "#ifndef smp_cond_load_relaxed\n"
         "#define smp_cond_load_relaxed(ptr, cond_expr) ({\t\t\\\n"
@@ -57,32 +61,29 @@ if "smp_cond_load_relaxed" not in barrier_h:
         "})\n"
         "#endif\n\n"
     )
-    anchor = "#ifndef smp_cond_load_acquire"
-    if anchor not in barrier_h:
-        raise SystemExit(f"[ERROR] Anchor '{anchor}' tidak ditemukan di {barrier_path}")
     barrier_h = barrier_h.replace(anchor, relaxed_macro + anchor, 1)
     with open(barrier_path, "w", encoding="utf-8") as f:
         f.write(barrier_h)
-    print(f"[PATCHED] Added smp_cond_load_relaxed() to {barrier_path}")
+    print(f"[PATCHED] Added smp_cond_load_relaxed to {barrier_path}")
 else:
-    print(f"[OK] smp_cond_load_relaxed() sudah ada di {barrier_path}")
+    print(f"[OK] smp_cond_load_relaxed already exists in {barrier_path}")
 
-# 2. include/linux/atomic.h: tambahkan atomic_cond_read_relaxed() & atomic64_cond_read_relaxed()
+# 2. include/linux/atomic.h: tambah atomic_cond_read_relaxed() & atomic64_cond_read_relaxed()
 atomic_path = "include/linux/atomic.h"
 with open(atomic_path, "r", encoding="utf-8") as f:
     atomic_h = f.read()
 
-atomic_changed = False
+changed_atomic = False
 if "atomic_cond_read_relaxed" not in atomic_h:
-    anchor = "#define atomic_cond_read_acquire(v, c)"
-    if anchor not in atomic_h:
-        raise SystemExit(f"[ERROR] Anchor '{anchor}' tidak ditemukan di {atomic_path}")
+    anchor32 = "#define atomic_cond_read_acquire(v, c)"
+    if anchor32 not in atomic_h:
+        raise SystemExit(f"[ERROR] Anchor '{anchor32}' tidak ditemukan di {atomic_path}")
     atomic_h = atomic_h.replace(
-        anchor,
-        "#define atomic_cond_read_relaxed(v, c)\tsmp_cond_load_relaxed(&(v)->counter, (c))\n" + anchor,
+        anchor32,
+        "#define atomic_cond_read_relaxed(v, c)\tsmp_cond_load_relaxed(&(v)->counter, (c))\n" + anchor32,
         1,
     )
-    atomic_changed = True
+    changed_atomic = True
 
 if "atomic64_cond_read_relaxed" not in atomic_h:
     anchor64 = "#define atomic64_cond_read_acquire(v, c)"
@@ -93,16 +94,16 @@ if "atomic64_cond_read_relaxed" not in atomic_h:
         "#define atomic64_cond_read_relaxed(v, c)\tsmp_cond_load_relaxed(&(v)->counter, (c))\n" + anchor64,
         1,
     )
-    atomic_changed = True
+    changed_atomic = True
 
-if atomic_changed:
+if changed_atomic:
     with open(atomic_path, "w", encoding="utf-8") as f:
         f.write(atomic_h)
-    print(f"[PATCHED] Added atomic_cond_read_relaxed() and atomic64_cond_read_relaxed() to {atomic_path}")
+    print(f"[PATCHED] Added atomic_cond_read_relaxed and atomic64_cond_read_relaxed to {atomic_path}")
 else:
-    print(f"[OK] atomic*_cond_read_relaxed() sudah ada di {atomic_path}")
+    print(f"[OK] atomic_cond_read_relaxed and atomic64_cond_read_relaxed already exist in {atomic_path}")
 
-# 3. include/asm-generic/atomic-long.h: tambahkan atomic_long_cond_read_relaxed()
+# 3. include/asm-generic/atomic-long.h: tambah atomic_long_cond_read_relaxed()
 atomic_long_path = "include/asm-generic/atomic-long.h"
 with open(atomic_long_path, "r", encoding="utf-8") as f:
     atomic_long_h = f.read()
@@ -111,16 +112,17 @@ if "atomic_long_cond_read_relaxed" not in atomic_long_h:
     anchor_long = "#define atomic_long_cond_read_acquire(v, c)"
     if anchor_long not in atomic_long_h:
         raise SystemExit(f"[ERROR] Anchor '{anchor_long}' tidak ditemukan di {atomic_long_path}")
-    long_relaxed = (
+    atomic_long_h = atomic_long_h.replace(
+        anchor_long,
         "#define atomic_long_cond_read_relaxed(v, c) \\\n"
-        "\tATOMIC_LONG_PFX(_cond_read_relaxed)((ATOMIC_LONG_PFX(_t) *)(v), (c))\n"
+        "\tATOMIC_LONG_PFX(_cond_read_relaxed)((ATOMIC_LONG_PFX(_t) *)(v), (c))\n" + anchor_long,
+        1,
     )
-    atomic_long_h = atomic_long_h.replace(anchor_long, long_relaxed + anchor_long, 1)
     with open(atomic_long_path, "w", encoding="utf-8") as f:
         f.write(atomic_long_h)
-    print(f"[PATCHED] Added atomic_long_cond_read_relaxed() to {atomic_long_path}")
+    print(f"[PATCHED] Added atomic_long_cond_read_relaxed to {atomic_long_path}")
 else:
-    print(f"[OK] atomic_long_cond_read_relaxed() sudah ada di {atomic_long_path}")
+    print(f"[OK] atomic_long_cond_read_relaxed already exists in {atomic_long_path}")
 EOF
 
 echo "=== [4/5] Wiring fs/Kconfig and fs/Makefile ==="
@@ -157,4 +159,7 @@ EOF
 echo "=== [5/5] Verifying EROFS + readaround + LZ4 + atomic_cond_read_relaxed ==="
 grep -rn "readaround" fs/erofs/
 grep -n "LZ4_decompress_safe_partial" include/linux/lz4.h lib/lz4/lz4_decompress.c
-grep -n "cond_load_relaxed\|cond_read_relaxed" include/asm-generic/barrier.h include/linux/atomic.h include/asm-generic/atomic-long.h
+grep -n "cond_read_relaxed\|smp_cond_load_relaxed" \
+  include/asm-generic/barrier.h \
+  include/linux/atomic.h \
+  include/asm-generic/atomic-long.h
