@@ -57,6 +57,11 @@ jobs:
           ref: ngk-431-bakasu
           fetch-depth: 1
 
+      - name: Apply EROFS + LZ4 backport (Miru 4.9)
+        run: |
+          chmod +x backport-erofs.sh
+          bash backport-erofs.sh
+
       - name: Check EROFS and readaround support
         id: erofs_check
         run: |
@@ -128,7 +133,7 @@ jobs:
           chmod +x setup-bakasu.sh
           bash setup-bakasu.sh
 
-      - name: Apply Poco F1 variants, Dynamic Partition DTS patch, and PF_MEMSTALL fix
+      - name: Apply Poco F1 variants, Dynamic Partition DTS, PF_MEMSTALL, and SELinux A15 patches
         run: |
           cp -f "firmware/touch_fw_variant/${{ inputs.touch_fw }}"/* firmware/
           if [ -d "arch/arm64/boot/dts/qcom/SE_NSE/${{ inputs.dts_variant }}" ]; then
@@ -201,10 +206,49 @@ jobs:
               print(f"[PATCHED] Restored PF_MEMSTALL (0x01000000) in {sched_path}")
           else:
               print(f"[OK] PF_MEMSTALL sudah ada di {sched_path}")
+
+          # 3. Patch SELinux A15: ignore unknown extended permissions (upstream 900f83cf / crDroid e29ceb29)
+          selinux_path = "security/selinux/ss/services.c"
+          with open(selinux_path, "r", encoding="utf-8") as f:
+              selinux_c = f.read()
+
+          if "SELinux: unknown extended permission" not in selinux_c:
+              fn_match = re.search(
+                  r'(void\s+services_compute_xperms_decision\s*\([\s\S]*?\n\})',
+                  selinux_c,
+              )
+              if not fn_match:
+                  raise SystemExit(f"[ERROR] Fungsi services_compute_xperms_decision tidak ditemukan di {selinux_path}")
+
+              fn_body = fn_match.group(1)
+              bug_pattern = re.compile(r'([ \t]*)BUG\(\);')
+              matches = list(bug_pattern.finditer(fn_body))
+              if len(matches) != 2:
+                  raise SystemExit(
+                      f"[ERROR] Diharapkan 2 pemanggilan BUG() di services_compute_xperms_decision, ditemukan {len(matches)}"
+                  )
+
+              replacements = [
+                  'pr_warn_once(\n\t\t\t"SELinux: unknown extended permission (%u) will be ignored\\n",\n\t\t\tnode->datum.u.xperms->specified);\n\t\treturn;',
+                  'pr_warn_once("SELinux: unknown specified key (%u)\\n",\n\t\t\t     node->key.specified);',
+              ]
+
+              patched_fn = fn_body
+              for idx in (1, 0):
+                  m = matches[idx]
+                  indent = m.group(1)
+                  patched_fn = patched_fn[:m.start()] + indent + replacements[idx] + patched_fn[m.end():]
+
+              selinux_c = selinux_c[:fn_match.start()] + patched_fn + selinux_c[fn_match.end():]
+              with open(selinux_path, "w", encoding="utf-8") as f:
+                  f.write(selinux_c)
+              print(f"[PATCHED] Applied SELinux ignore unknown extended permissions (e29ceb29) in {selinux_path}")
+          else:
+              print(f"[OK] SELinux ignore unknown extended permissions sudah ada di {selinux_path}")
           EOF
 
-          echo "=== Verifikasi Diff DTS & sched.h ==="
-          git diff -- arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi include/linux/sched.h
+          echo "=== Verifikasi Diff DTS, sched.h, & SELinux ==="
+          git diff -- arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi include/linux/sched.h security/selinux/ss/services.c
 
       - name: Patch defconfig and compile Image.gz-dtb
         env:
@@ -236,7 +280,10 @@ jobs:
             --enable FUSE_FS \
             --enable PSI \
             --enable BPF_SYSCALL \
-            --enable CGROUP_BPF
+            --enable CGROUP_BPF \
+            --disable PSTORE_LZ4_COMPRESS \
+            --disable SQUASHFS_LZ4 \
+            --enable CRYPTO_MANAGER_DISABLE_TESTS
 
           # Aktifkan EROFS otomatis jika driver sudah tersedia di source
           if [ "${{ steps.erofs_check.outputs.erofs_found }}" = "true" ]; then
