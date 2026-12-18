@@ -245,10 +245,69 @@ jobs:
               print(f"[PATCHED] Applied SELinux ignore unknown extended permissions (e29ceb29) in {selinux_path}")
           else:
               print(f"[OK] SELinux ignore unknown extended permissions sudah ada di {selinux_path}")
+
+          # 4. Patch SELinux: Allow init exec ksud under nosuid (crDroid dd685076)
+          hooks_path = "security/selinux/hooks.c"
+          with open(hooks_path, "r", encoding="utf-8") as f:
+              hooks_c = f.read()
+
+          nnp_match = re.search(
+              r'(static\s+int\s+check_nnp_nosuid\s*\([\s\S]*?\n\})',
+              hooks_c,
+          )
+          if not nnp_match:
+              raise SystemExit(f"[ERROR] Fungsi check_nnp_nosuid tidak ditemukan di {hooks_path}")
+
+          nnp_body = nnp_match.group(1)
+          if "ksu_sid" not in nnp_body and '"u:r:init:s0"' not in nnp_body:
+              nnp_anchor1 = "\tint nnp = (bprm->unsafe & LSM_UNSAFE_NO_NEW_PRIVS);\n"
+              nnp_anchor2 = "\tint rc;\n"
+              nnp_anchor3_re = re.compile(
+                  r'(\tif\s*\(new_tsec->sid\s*==\s*old_tsec->sid\)\s*\n\s*return\s+0;[^\n]*\n)'
+              )
+
+              if nnp_anchor1 not in nnp_body:
+                  raise SystemExit(f"[ERROR] Anchor 'int nnp' tidak ditemukan di check_nnp_nosuid ({hooks_path})")
+              if nnp_anchor2 not in nnp_body:
+                  raise SystemExit(f"[ERROR] Anchor 'int rc;' tidak ditemukan di check_nnp_nosuid ({hooks_path})")
+              if not nnp_anchor3_re.search(nnp_body):
+                  raise SystemExit(f"[ERROR] Anchor 'new_tsec->sid == old_tsec->sid' tidak ditemukan di check_nnp_nosuid ({hooks_path})")
+
+              patched_nnp = nnp_body.replace(
+                  nnp_anchor1,
+                  "#ifdef CONFIG_KSU\n\tstatic u32 ksu_sid;\n\tchar *secdata;\n#endif\n" + nnp_anchor1,
+                  1,
+              )
+              patched_nnp = patched_nnp.replace(
+                  nnp_anchor2,
+                  nnp_anchor2 + "#ifdef CONFIG_KSU\n\tint error;\n\tu32 seclen;\n#endif\n",
+                  1,
+              )
+              ksu_nosuid_block = (
+                  "\n#ifdef CONFIG_KSU\n"
+                  "\tif (!ksu_sid)\n"
+                  '\t\tsecurity_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &ksu_sid);\n'
+                  "\terror = security_secid_to_secctx(old_tsec->sid, &secdata, &seclen);\n"
+                  "\tif (!error) {\n"
+                  '\t\trc = strcmp("u:r:init:s0", secdata);\n'
+                  "\t\tsecurity_release_secctx(secdata, seclen);\n"
+                  "\t\tif (rc == 0 && new_tsec->sid == ksu_sid)\n"
+                  "\t\t\treturn 0;\n"
+                  "\t}\n"
+                  "#endif\n"
+              )
+              patched_nnp = nnp_anchor3_re.sub(lambda m: m.group(1) + ksu_nosuid_block, patched_nnp, count=1)
+
+              hooks_c = hooks_c[:nnp_match.start()] + patched_nnp + hooks_c[nnp_match.end():]
+              with open(hooks_path, "w", encoding="utf-8") as f:
+                  f.write(hooks_c)
+              print(f"[PATCHED] Applied SELinux allow init exec ksud under nosuid (dd685076) in {hooks_path}")
+          else:
+              print(f"[OK] Patch SELinux allow init exec ksud under nosuid sudah ada di {hooks_path}")
           EOF
 
           echo "=== Verifikasi Diff DTS, sched.h, & SELinux ==="
-          git diff -- arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi include/linux/sched.h security/selinux/ss/services.c
+          git diff -- arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi include/linux/sched.h security/selinux/ss/services.c security/selinux/hooks.c
 
       - name: Patch defconfig and compile Image.gz-dtb
         env:
