@@ -128,7 +128,7 @@ jobs:
           chmod +x setup-bakasu.sh
           bash setup-bakasu.sh
 
-      - name: Apply Poco F1 variants and Dynamic Partition DTS patch
+      - name: Apply Poco F1 variants, Dynamic Partition DTS patch, and PF_MEMSTALL fix
         run: |
           cp -f "firmware/touch_fw_variant/${{ inputs.touch_fw }}"/* firmware/
           if [ -d "arch/arm64/boot/dts/qcom/SE_NSE/${{ inputs.dts_variant }}" ]; then
@@ -136,62 +136,75 @@ jobs:
           fi
 
           python3 - <<'EOF'
-          import glob, os, re
+          import re
 
-          dts_files = sorted(set(
-              glob.glob("arch/arm64/boot/dts/qcom/*xiaomi*.dts*") +
-              glob.glob("arch/arm64/boot/dts/qcom/*beryllium*.dts*")
-          ))
+          # 1. Patch sdm845-xiaomi-common.dtsi: ganti blok fstab early-mount menjadi /delete-node/ fstab;
+          dts_path = "arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi"
+          with open(dts_path, "r", encoding="utf-8", errors="ignore") as f:
+              lines = f.readlines()
 
-          patched_any = False
+          out = []
+          in_fstab = False
+          brace_depth = 0
+          replaced_fstab = False
 
-          for path in dts_files:
-              with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                  content = f.read()
-
-              if "android,fstab" not in content and "by-name/vendor" not in content:
+          for line in lines:
+              if not in_fstab and re.search(r'\bfstab\s*\{', line):
+                  in_fstab = True
+                  brace_depth = line.count("{") - line.count("}")
+                  indent = re.match(r'^(\s*)', line).group(1)
+                  out.append(f"{indent}/delete-node/ fstab;\n")
+                  replaced_fstab = True
+                  if brace_depth <= 0:
+                      in_fstab = False
                   continue
 
-              lines = content.splitlines(keepends=True)
-              out = []
-              in_fstab = False
-              brace_depth = 0
-              inserted_disable = False
+              if in_fstab:
+                  brace_depth += line.count("{") - line.count("}")
+                  if brace_depth <= 0:
+                      in_fstab = False
+                  continue
 
-              for line in lines:
-                  if not in_fstab and re.search(r'\bfstab\s*\{', line):
-                      in_fstab = True
-                      brace_depth = line.count("{") - line.count("}")
-                      out.append(line)
-                      out.append('\t\t\tstatus = "disabled";\n')
-                      inserted_disable = True
-                      continue
+              out.append(line)
 
-                  if in_fstab:
-                      brace_depth += line.count("{") - line.count("}")
-                      # Ubah semua status = "ok"/"okay" di dalam blok fstab (termasuk node vendor) menjadi disabled
-                      line = re.sub(r'status\s*=\s*"ok(ay)?"\s*;', 'status = "disabled";', line)
-                      out.append(line)
-                      if brace_depth <= 0:
-                          in_fstab = False
-                  else:
-                      out.append(line)
+          if replaced_fstab:
+              with open(dts_path, "w", encoding="utf-8") as f:
+                  f.writelines(out)
+              print(f"[PATCHED] Replaced fstab block with /delete-node/ fstab; in {dts_path}")
+          else:
+              raise SystemExit(f"[ERROR] Blok fstab tidak ditemukan di {dts_path}")
 
-              new_content = "".join(out)
-              if new_content != content:
-                  with open(path, "w", encoding="utf-8") as f:
-                      f.write(new_content)
-                  print(f"[PATCHED] {path} (fstab disabled={inserted_disable})")
-                  patched_any = True
+          # 2. Fix PF_MEMSTALL yang terhapus pada include/linux/sched.h agar CONFIG_PSI=y lolos compile
+          sched_path = "include/linux/sched.h"
+          with open(sched_path, "r", encoding="utf-8") as f:
+              sched_h = f.read()
 
-          if not patched_any:
-              print("[WARNING] Tidak ada blok fstab early-mount yang ditemukan pada DTS xiaomi/beryllium.")
+          if "PF_MEMSTALL" not in sched_h:
+              if "#define PF_PERF_CRITICAL" in sched_h:
+                  sched_h = sched_h.replace(
+                      "#define PF_PERF_CRITICAL",
+                      "#define PF_MEMSTALL\t0x01000000\t/* Stalled due to lack of memory */\n#define PF_PERF_CRITICAL",
+                      1,
+                  )
+              elif "#define PF_SWAPWRITE" in sched_h:
+                  sched_h = re.sub(
+                      r'(#define\s+PF_SWAPWRITE[^\n]*\n)',
+                      r'\1#define PF_MEMSTALL\t0x01000000\t/* Stalled due to lack of memory */\n',
+                      sched_h,
+                      count=1,
+                  )
+              else:
+                  raise SystemExit("[ERROR] Tidak menemukan anchor PF_PERF_CRITICAL/PF_SWAPWRITE di include/linux/sched.h")
+
+              with open(sched_path, "w", encoding="utf-8") as f:
+                  f.write(sched_h)
+              print(f"[PATCHED] Restored PF_MEMSTALL (0x01000000) in {sched_path}")
+          else:
+              print(f"[OK] PF_MEMSTALL sudah ada di {sched_path}")
           EOF
 
-          echo "=== Verifikasi Diff DTS ==="
-          git diff -- arch/arm64/boot/dts/qcom/ || true
-          echo "=== Cek sisa entri by-name/vendor ==="
-          grep -rn -C 3 "by-name/vendor" arch/arm64/boot/dts/qcom/*xiaomi* arch/arm64/boot/dts/qcom/*beryllium* || true
+          echo "=== Verifikasi Diff DTS & sched.h ==="
+          git diff -- arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi include/linux/sched.h
 
       - name: Patch defconfig and compile Image.gz-dtb
         env:
@@ -213,11 +226,10 @@ jobs:
             --set-str LOCALVERSION "${{ inputs.localversion }}" \
             --disable LOCALVERSION_AUTO
 
-          # Retrofit Dynamic Partition (Device Mapper) + Kebutuhan Android 15 / HyperOS
+          # Retrofit Dynamic Partition (Device Mapper; dm-linear built-in di BLK_DEV_DM pada 4.9) + Android 15 / HyperOS
           ./scripts/config --file out/.config \
             --enable MD \
             --enable BLK_DEV_DM \
-            --enable DM_LINEAR \
             --enable DM_VERITY \
             --enable DM_SNAPSHOT \
             --enable OVERLAY_FS \
@@ -240,7 +252,7 @@ jobs:
           make O=out ARCH=arm64 olddefconfig
 
           echo "=== Verifikasi Flag out/.config ==="
-          grep -E "CONFIG_(BLK_DEV_DM|DM_LINEAR|DM_VERITY|OVERLAY_FS|FUSE_FS|PSI|BPF_SYSCALL|CGROUP_BPF|EROFS_FS)" out/.config || true
+          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|OVERLAY_FS|FUSE_FS|PSI|BPF_SYSCALL|CGROUP_BPF|EROFS_FS)" out/.config || true
 
           make -j"$(nproc --all)" O=out \
             ARCH=arm64 \
