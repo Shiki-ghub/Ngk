@@ -1,0 +1,275 @@
+name: Build NGK 4.3.1 BakaSU Dynamic (Poco F1)
+
+on:
+  workflow_dispatch:
+    inputs:
+      touch_fw:
+        description: "Touch firmware variant (Poco F1 / beryllium)"
+        required: true
+        default: "10.3.7"
+        type: choice
+        options:
+          - "10.3.7"
+          - "9.1.24"
+      dts_variant:
+        description: "SELinux DTS variant"
+        required: true
+        default: "SE"
+        type: choice
+        options:
+          - SE
+          - NSE
+      fail_if_no_erofs:
+        description: "Hentikan build jika EROFS + readaround tidak ditemukan (wajib true untuk ROM EROFS)"
+        required: true
+        default: true
+        type: boolean
+      localversion:
+        description: "Kernel LOCALVERSION (contoh: -perf)"
+        required: false
+        default: "-perf"
+        type: string
+      build_user:
+        description: "KBUILD_BUILD_USER"
+        required: true
+        default: "builder"
+        type: string
+      build_host:
+        description: "KBUILD_BUILD_HOST"
+        required: true
+        default: "mi-server"
+        type: string
+      build_timestamp:
+        description: "KBUILD_BUILD_TIMESTAMP"
+        required: true
+        default: "Tue Dec  1 08:00:00 CST 2020"
+        type: string
+
+jobs:
+  build:
+    name: Build NGK 4.3.1 Dynamic (${{ inputs.touch_fw }} - ${{ inputs.dts_variant }})
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout NGK (ngk-431-bakasu)
+        uses: actions/checkout@v4
+        with:
+          ref: ngk-431-bakasu
+          fetch-depth: 1
+
+      - name: Check EROFS and readaround support
+        id: erofs_check
+        run: |
+          EROFS_DIR=""
+          if [ -d "fs/erofs" ]; then
+            EROFS_DIR="fs/erofs"
+          elif [ -d "drivers/staging/erofs" ]; then
+            EROFS_DIR="drivers/staging/erofs"
+          fi
+
+          if [ -z "$EROFS_DIR" ]; then
+            echo "STATUS: Driver EROFS TIDAK DITEMUKAN di fs/erofs maupun drivers/staging/erofs."
+            echo "erofs_found=false" >> "$GITHUB_OUTPUT"
+            echo "readaround_found=false" >> "$GITHUB_OUTPUT"
+            if [ "${{ inputs.fail_if_no_erofs }}" = "true" ]; then
+              echo "::error::Source kernel belum mendukung EROFS. Backport fs/erofs terlebih dahulu atau set fail_if_no_erofs=false hanya untuk uji compile."
+              exit 1
+            fi
+          else
+            echo "STATUS: Driver EROFS ditemukan di ${EROFS_DIR}"
+            echo "erofs_found=true" >> "$GITHUB_OUTPUT"
+            if grep -rn "readaround" "$EROFS_DIR"; then
+              echo "STATUS: Opsi mount cache_strategy=readaround DIDUKUNG."
+              echo "readaround_found=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "STATUS: Driver EROFS ada, tetapi cache_strategy=readaround TIDAK DITEMUKAN."
+              echo "readaround_found=false" >> "$GITHUB_OUTPUT"
+              if [ "${{ inputs.fail_if_no_erofs }}" = "true" ]; then
+                echo "::error::EROFS di source ini belum mendukung cache_strategy=readaround yang dipakai HyperOS 3."
+                exit 1
+              fi
+            fi
+          fi
+
+      - name: Install host build dependencies (Ubuntu 22.04)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc \
+            bison \
+            build-essential \
+            cpio \
+            curl \
+            flex \
+            git \
+            kmod \
+            libelf-dev \
+            libncurses5 \
+            libncurses-dev \
+            libssl-dev \
+            lld \
+            python3 \
+            python-is-python3 \
+            rsync \
+            unzip \
+            wget \
+            xz-utils \
+            zip \
+            zstd
+
+      - name: Clone Proton Clang toolchain
+        run: |
+          git clone --depth=1 https://github.com/kdrag0n/proton-clang.git "${{ runner.temp }}/proton-clang"
+          "${{ runner.temp }}/proton-clang/bin/clang" --version
+          "${{ runner.temp }}/proton-clang/bin/aarch64-linux-gnu-ld" --version
+
+      - name: Integrate BakaSU (patch + setup.sh)
+        run: |
+          chmod +x setup-bakasu.sh
+          bash setup-bakasu.sh
+
+      - name: Apply Poco F1 variants and Dynamic Partition DTS patch
+        run: |
+          cp -f "firmware/touch_fw_variant/${{ inputs.touch_fw }}"/* firmware/
+          if [ -d "arch/arm64/boot/dts/qcom/SE_NSE/${{ inputs.dts_variant }}" ]; then
+            cp -f "arch/arm64/boot/dts/qcom/SE_NSE/${{ inputs.dts_variant }}"/* arch/arm64/boot/dts/qcom/
+          fi
+
+          python3 - <<'EOF'
+          import glob, os, re
+
+          dts_files = sorted(set(
+              glob.glob("arch/arm64/boot/dts/qcom/*xiaomi*.dts*") +
+              glob.glob("arch/arm64/boot/dts/qcom/*beryllium*.dts*")
+          ))
+
+          patched_any = False
+
+          for path in dts_files:
+              with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                  content = f.read()
+
+              if "android,fstab" not in content and "by-name/vendor" not in content:
+                  continue
+
+              lines = content.splitlines(keepends=True)
+              out = []
+              in_fstab = False
+              brace_depth = 0
+              inserted_disable = False
+
+              for line in lines:
+                  if not in_fstab and re.search(r'\bfstab\s*\{', line):
+                      in_fstab = True
+                      brace_depth = line.count("{") - line.count("}")
+                      out.append(line)
+                      out.append('\t\t\tstatus = "disabled";\n')
+                      inserted_disable = True
+                      continue
+
+                  if in_fstab:
+                      brace_depth += line.count("{") - line.count("}")
+                      # Ubah semua status = "ok"/"okay" di dalam blok fstab (termasuk node vendor) menjadi disabled
+                      line = re.sub(r'status\s*=\s*"ok(ay)?"\s*;', 'status = "disabled";', line)
+                      out.append(line)
+                      if brace_depth <= 0:
+                          in_fstab = False
+                  else:
+                      out.append(line)
+
+              new_content = "".join(out)
+              if new_content != content:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(new_content)
+                  print(f"[PATCHED] {path} (fstab disabled={inserted_disable})")
+                  patched_any = True
+
+          if not patched_any:
+              print("[WARNING] Tidak ada blok fstab early-mount yang ditemukan pada DTS xiaomi/beryllium.")
+          EOF
+
+          echo "=== Verifikasi Diff DTS ==="
+          git diff -- arch/arm64/boot/dts/qcom/ || true
+          echo "=== Cek sisa entri by-name/vendor ==="
+          grep -rn -C 3 "by-name/vendor" arch/arm64/boot/dts/qcom/*xiaomi* arch/arm64/boot/dts/qcom/*beryllium* || true
+
+      - name: Patch defconfig and compile Image.gz-dtb
+        env:
+          ARCH: arm64
+          SUBARCH: arm64
+          KBUILD_BUILD_USER: ${{ inputs.build_user }}
+          KBUILD_BUILD_HOST: ${{ inputs.build_host }}
+          KBUILD_BUILD_TIMESTAMP: ${{ inputs.build_timestamp }}
+          CLANG_DIR: ${{ runner.temp }}/proton-clang
+        run: |
+          export PATH="${CLANG_DIR}/bin:${PATH}"
+          export LD_LIBRARY_PATH="${CLANG_DIR}/lib:${LD_LIBRARY_PATH:-}"
+
+          touch .scmversion
+          make O=out ARCH=arm64 nogravity_defconfig
+
+          # Kustomisasi versi & matikan LOCALVERSION_AUTO
+          ./scripts/config --file out/.config \
+            --set-str LOCALVERSION "${{ inputs.localversion }}" \
+            --disable LOCALVERSION_AUTO
+
+          # Retrofit Dynamic Partition (Device Mapper) + Kebutuhan Android 15 / HyperOS
+          ./scripts/config --file out/.config \
+            --enable MD \
+            --enable BLK_DEV_DM \
+            --enable DM_LINEAR \
+            --enable DM_VERITY \
+            --enable DM_SNAPSHOT \
+            --enable OVERLAY_FS \
+            --enable FUSE_FS \
+            --enable PSI \
+            --enable BPF_SYSCALL \
+            --enable CGROUP_BPF
+
+          # Aktifkan EROFS otomatis jika driver sudah tersedia di source
+          if [ "${{ steps.erofs_check.outputs.erofs_found }}" = "true" ]; then
+            ./scripts/config --file out/.config \
+              --enable EROFS_FS \
+              --enable EROFS_FS_XATTR \
+              --enable EROFS_FS_POSIX_ACL \
+              --enable EROFS_FS_SECURITY \
+              --enable EROFS_FS_ZIP \
+              --set-val EROFS_FS_CLUSTER_PAGE_LIMIT 1
+          fi
+
+          make O=out ARCH=arm64 olddefconfig
+
+          echo "=== Verifikasi Flag out/.config ==="
+          grep -E "CONFIG_(BLK_DEV_DM|DM_LINEAR|DM_VERITY|OVERLAY_FS|FUSE_FS|PSI|BPF_SYSCALL|CGROUP_BPF|EROFS_FS)" out/.config || true
+
+          make -j"$(nproc --all)" O=out \
+            ARCH=arm64 \
+            CC=clang \
+            CROSS_COMPILE="${CLANG_DIR}/bin/aarch64-linux-gnu-" \
+            CROSS_COMPILE_ARM32="${CLANG_DIR}/bin/arm-linux-gnueabi-"
+
+          ls -lh out/arch/arm64/boot/Image.gz-dtb
+
+      - name: Package AnyKernel3 flashable zip
+        run: |
+          git clone --depth=1 "https://github.com/${{ github.repository_owner }}/AnyKernel3.git" "${{ runner.temp }}/AnyKernel3"
+          cd "${{ runner.temp }}/AnyKernel3"
+          rm -rf .git .github README.md LICENSE
+
+          echo "=== Cek anykernel.sh (pastikan tidak memodifikasi fstab ramdisk) ==="
+          grep -nE "fstab|ramdisk|block=|is_slot_device" anykernel.sh || true
+
+          cp "${{ github.workspace }}/out/arch/arm64/boot/Image.gz-dtb" .
+          ZIP_NAME="NGK-4.3.1-BakaSU-Dynamic-beryllium-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}-$(date +%Y%m%d-%H%M).zip"
+          zip -r9 "${{ runner.temp }}/${ZIP_NAME}" . -x '*.git*'
+          echo "ZIP_PATH=${{ runner.temp }}/${ZIP_NAME}" >> "$GITHUB_ENV"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload flashable zip & Image.gz-dtb
+        uses: actions/upload-artifact@v4
+        with:
+          name: NGK-4.3.1-BakaSU-Dynamic-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}
+          path: |
+            ${{ env.ZIP_PATH }}
+            out/arch/arm64/boot/Image.gz-dtb
+          retention-days: 14
