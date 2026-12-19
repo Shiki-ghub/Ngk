@@ -25,7 +25,7 @@ on:
         default: true
         type: boolean
       enable_droidspaces:
-        description: "Aktifkan konfigurasi kernel non-GKI untuk Droidspaces (Namespaces, IPC, Cgroups, NAT, matikan ANDROID_PARANOID_NETWORK)"
+        description: "Aktifkan opsi kernel non-GKI untuk Droidspaces (Namespaces, IPC, Cgroups, NAT, veth, matikan ANDROID_PARANOID_NETWORK)"
         required: true
         default: true
         type: boolean
@@ -365,7 +365,7 @@ jobs:
               --set-val EROFS_FS_CLUSTER_PAGE_LIMIT 1
           fi
 
-          # Aktifkan opsi kernel non-GKI untuk Droidspaces (IPC, Namespaces, Seccomp, Cgroups, NAT/IPv6, matikan ANDROID_PARANOID_NETWORK)
+          # Opsi kernel non-GKI resmi untuk Droidspaces (Linux 4.9 container runtime)
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
             ./scripts/config --file out/.config \
               --enable SYSCTL \
@@ -402,19 +402,17 @@ jobs:
               --enable MACVLAN \
               --enable IP_ADVANCED_ROUTER \
               --enable IP_MULTIPLE_TABLES \
-              --enable NETFILTER \
-              --enable NETFILTER_ADVANCED \
               --enable NF_CONNTRACK \
               --enable NF_CONNTRACK_IPV4 \
               --enable NF_NAT \
               --enable NF_NAT_IPV4 \
+              --enable NF_NAT_REDIRECT \
               --enable IP_NF_IPTABLES \
               --enable IP_NF_FILTER \
+              --enable IP_NF_MANGLE \
               --enable IP_NF_NAT \
               --enable IP_NF_TARGET_MASQUERADE \
-              --enable NF_NAT_REDIRECT \
               --enable NETFILTER_XT_MATCH_ADDRTYPE \
-              --enable NETFILTER_XT_MATCH_CONNTRACK \
               --enable IPV6 \
               --enable IPV6_MULTIPLE_TABLES \
               --enable NF_CONNTRACK_IPV6 \
@@ -429,12 +427,12 @@ jobs:
 
           make O=out ARCH=arm64 olddefconfig
 
-          echo "=== Verifikasi Flag out/.config (Dynamic, EROFS, KSU) ==="
+          echo "=== Verifikasi Flag Dynamic + EROFS + KSU ==="
           grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|OVERLAY_FS|FUSE_FS|PSI|BPF_SYSCALL|CGROUP_BPF|EROFS_FS|KSU)" out/.config || true
 
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
-            echo "=== Verifikasi Flag out/.config (Droidspaces) ==="
-            grep -E "CONFIG_(SYSVIPC|POSIX_MQUEUE|NAMESPACES|PID_NS|UTS_NS|IPC_NS|USER_NS|NET_NS|SECCOMP|CGROUP_DEVICE|CGROUP_FREEZER|CGROUP_NET_PRIO|MEMCG|CFS_BANDWIDTH|CGROUP_PIDS|CPUSETS|CGROUP_CPUACCT|DEVTMPFS|TMPFS_POSIX_ACL|TMPFS_XATTR|VETH|BRIDGE|MACVLAN|IP_NF_NAT|NF_NAT_REDIRECT|IP6_NF_NAT|IP6_NF_TARGET_MASQUERADE|ANDROID_PARANOID_NETWORK)" out/.config || true
+            echo "=== Verifikasi Flag Droidspaces ==="
+            grep -E "CONFIG_(SYSVIPC|POSIX_MQUEUE|NAMESPACES|PID_NS|UTS_NS|IPC_NS|USER_NS|NET_NS|SECCOMP|CGROUP_DEVICE|CGROUP_FREEZER|CGROUP_NET_PRIO|MEMCG|CFS_BANDWIDTH|CGROUP_PIDS|CPUSETS|CGROUP_CPUACCT|DEVTMPFS|TMPFS_POSIX_ACL|TMPFS_XATTR|VETH|BRIDGE|MACVLAN|IP_NF_NAT|IP6_NF_NAT|IP6_NF_TARGET_MASQUERADE|ANDROID_PARANOID_NETWORK)" out/.config || true
           fi
 
           make -j"$(nproc --all)" O=out \
