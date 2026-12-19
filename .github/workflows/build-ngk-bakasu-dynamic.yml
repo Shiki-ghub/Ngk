@@ -470,3 +470,29 @@ jobs:
             ${{ env.ZIP_PATH }}
             out/arch/arm64/boot/Image.gz-dtb
           retention-days: 14
+
+      - name: Send build to Telegram
+        if: success()
+        env:
+          BOT_API_KEY: ${{ secrets.BOT_API_KEY }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+        run: |
+          if [ -z "${BOT_API_KEY}" ] || [ -z "${CHANNEL_ID}" ]; then
+            echo "::warning::BOT_API_KEY atau CHANNEL_ID kosong, melewati pengiriman ke Telegram."
+            exit 0
+          fi
+
+          CAPTION=$(cat <<EOF
+          NGK 4.3.1 BakaSU Dynamic (beryllium)
+          File: ${ZIP_NAME}
+          Touch FW: ${{ inputs.touch_fw }} | DTS: ${{ inputs.dts_variant }}
+          EROFS: ${{ steps.erofs_check.outputs.erofs_found }} (readaround: ${{ steps.erofs_check.outputs.readaround_found }})
+          Droidspaces: ${{ inputs.enable_droidspaces }}
+          EOF
+          )
+
+          curl -sS --fail-with-body \
+            -F document=@"${ZIP_PATH}" \
+            -F chat_id="${CHANNEL_ID}" \
+            -F caption="${CAPTION}" \
+            "https://api.telegram.org/bot${BOT_API_KEY}/sendDocument"
