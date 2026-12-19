@@ -363,7 +363,7 @@ jobs:
           make O=out ARCH=arm64 olddefconfig
 
           echo "=== Verifikasi Flag out/.config ==="
-          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|OVERLAY_FS|FUSE_FS|PSI|BPF_SYSCALL|CGROUP_BPF|EROFS_FS)" out/.config || true
+          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|OVERLAY_FS|FUSE_FS|PSI|BPF_SYSCALL|CGROUP_BPF|EROFS_FS|KSU)" out/.config || true
 
           make -j"$(nproc --all)" O=out \
             ARCH=arm64 \
@@ -379,8 +379,12 @@ jobs:
           cd "${{ runner.temp }}/AnyKernel3"
           rm -rf .git .github README.md LICENSE
 
-          echo "=== Cek anykernel.sh (pastikan tidak memodifikasi fstab ramdisk) ==="
-          grep -nE "fstab|ramdisk|block=|is_slot_device" anykernel.sh || true
+          # Gunakan split_boot/flash_boot agar ramdisk first-stage init HyperOS 3 tidak dibongkar-pasang
+          sed -i 's/^dump_boot;/split_boot;/' anykernel.sh
+          sed -i 's/^write_boot;/flash_boot;/' anykernel.sh
+
+          echo "=== Cek anykernel.sh (pastikan mode split_boot/flash_boot aktif & tidak modifikasi fstab) ==="
+          grep -nE "fstab|ramdisk|block=|is_slot_device|split_boot|flash_boot|dump_boot|write_boot" anykernel.sh || true
 
           cp "${{ github.workspace }}/out/arch/arm64/boot/Image.gz-dtb" .
           ZIP_NAME="NGK-4.3.1-BakaSU-Dynamic-beryllium-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}-$(date +%Y%m%d-%H%M).zip"
