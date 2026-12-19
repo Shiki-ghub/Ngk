@@ -29,6 +29,11 @@ on:
         required: true
         default: true
         type: boolean
+      bakasu_ref:
+        description: "BakaSU branch atau commit hash (contoh: main, 963810b7, 07ca95c7)"
+        required: true
+        default: "main"
+        type: string
       localversion:
         description: "Kernel LOCALVERSION (contoh: -perf)"
         required: false
@@ -136,7 +141,7 @@ jobs:
       - name: Integrate BakaSU (patch + setup.sh)
         run: |
           chmod +x setup-bakasu.sh
-          bash setup-bakasu.sh
+          bash setup-bakasu.sh "${{ inputs.bakasu_ref }}"
 
       - name: Apply Poco F1 variants, Dynamic Partition DTS, PF_MEMSTALL, and SELinux A15 patches
         run: |
@@ -486,6 +491,7 @@ jobs:
           NGK 4.3.1 BakaSU Dynamic (beryllium)
           File: ${ZIP_NAME}
           Touch FW: ${{ inputs.touch_fw }} | DTS: ${{ inputs.dts_variant }}
+          BakaSU Ref: ${{ inputs.bakasu_ref }}
           EROFS: ${{ steps.erofs_check.outputs.erofs_found }} | Droidspaces: ${{ inputs.enable_droidspaces }}
           Run: #${{ github.run_number }}
           EOF
