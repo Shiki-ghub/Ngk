@@ -52,9 +52,12 @@ static ssize_t force_fast_charge_show(struct kobject *kobj, struct kobj_attribut
 
 static ssize_t force_fast_charge_store(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t count)
 {
-	sscanf(buf, "%d ", &force_fast_charge);
-	if (force_fast_charge < 0 || force_fast_charge > 1)
-		force_fast_charge = 0;
+	int val;
+
+	if (sscanf(buf, "%d", &val) != 1)
+		return -EINVAL;
+
+	force_fast_charge = (val == 1) ? 1 : 0;
 
 	return count;
 }
@@ -84,9 +87,6 @@ int force_fast_charge_init(void)
 	}
 
 	force_fast_charge_retval = sysfs_create_group(force_fast_charge_kobj, &force_fast_charge_attr_group);
-
-	if (force_fast_charge_retval)
-		kobject_put(force_fast_charge_kobj);
 
 	if (force_fast_charge_retval)
 		kobject_put(force_fast_charge_kobj);

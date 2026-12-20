@@ -121,3 +121,82 @@
  	return off;
  }
  
+--- a/drivers/base/power/wakeup.c
++++ b/drivers/base/power/wakeup.c
+@@ -573,6 +573,9 @@
+ 	char wakelock_name[52] = {0};
+ 	int length;
+ 
++	if (!ws || !ws->name)
++		return false;
++
+ 	// if debug mode on, print every wakelock requested
+ 	if (wl_blocker_debug)
+ 		printk("Boeffla WL blocker: %s requested\n", ws->name);
+@@ -582,7 +585,6 @@
+ 		return false;
+ 
+ 	// only if ws structure is valid
+-	if (ws)
+ 	{
+ 		// wake lock names handled have maximum length=50 and minimum=1
+ 		length = strlen(ws->name);
+--- a/drivers/cpufreq/cpu_input_boost.c
++++ b/drivers/cpufreq/cpu_input_boost.c
+@@ -301,7 +301,11 @@
+ {
+ 	struct boost_drv *b = container_of(nb, typeof(*b), msm_drm_notif);
+ 	struct msm_drm_notifier *evdata = data;
+-	int *blank = evdata->data;
++	int *blank;
++
++	if (!evdata || !evdata->data)
++		return NOTIFY_OK;
++	blank = evdata->data;
+ 
+ 	/* Parse framebuffer blank events as soon as they occur */
+ 	if (action != MSM_DRM_EARLY_EVENT_BLANK)
+@@ -309,17 +313,21 @@
+ 
+ 	/* Boost when the screen turns on and unboost when it turns off */
+ 	if (*blank == MSM_DRM_BLANK_UNBLANK) {
++		if (get_boost_state(b) & SCREEN_OFF) {
++			remove_input_boost_freq_lp = previous_remove_input_boost_freq_lp;
++			remove_input_boost_freq_perf = previous_remove_input_boost_freq_perf;
++		}
+ 		clear_boost_bit(b, SCREEN_OFF);
+ 		__cpu_input_boost_kick_max(b, CONFIG_WAKE_BOOST_DURATION_MS);
+-		remove_input_boost_freq_lp = previous_remove_input_boost_freq_lp;
+-		remove_input_boost_freq_perf = previous_remove_input_boost_freq_perf;
+ 	} else {
++		if (!(get_boost_state(b) & SCREEN_OFF)) {
++			previous_remove_input_boost_freq_lp = remove_input_boost_freq_lp;
++			previous_remove_input_boost_freq_perf = remove_input_boost_freq_perf;
++		}
++		remove_input_boost_freq_lp = CONFIG_REMOVE_INPUT_BOOST_FREQ_LP;
++		remove_input_boost_freq_perf = CONFIG_REMOVE_INPUT_BOOST_FREQ_PERF;
+ 		set_boost_bit(b, SCREEN_OFF);
+ 		wake_up(&b->boost_waitq);
+-		previous_remove_input_boost_freq_lp = remove_input_boost_freq_lp;
+-		previous_remove_input_boost_freq_perf = remove_input_boost_freq_perf;
+-		remove_input_boost_freq_lp = CONFIG_REMOVE_INPUT_BOOST_FREQ_LP;
+-		remove_input_boost_freq_perf = CONFIG_REMOVE_INPUT_BOOST_FREQ_PERF;
+ 	}
+ 
+ 	return NOTIFY_OK;
+--- a/drivers/devfreq/governor_msm_adreno_tz.c
++++ b/drivers/devfreq/governor_msm_adreno_tz.c
+@@ -97,8 +97,11 @@
+ static ssize_t adrenoboost_save(struct device *dev,
+ 		struct device_attribute *attr, const char *buf, size_t count)
+ {
+-	int input;
+-	sscanf(buf, "%d ", &input);
++	int input = 0;
++
++	if (sscanf(buf, "%d", &input) != 1)
++		return -EINVAL;
++
+ 	if (input < 0 || input > 3) {
+ 		adrenoboost = 0;
+ 	} else {
