@@ -1,0 +1,123 @@
+--- a/Makefile
++++ b/Makefile
+@@ -411,17 +411,8 @@
+ 		   -fno-strict-aliasing -fno-common -fshort-wchar \
+ 		   -Werror-implicit-function-declaration \
+ 		   -Wno-format-security \
+-		   -Wno-unused-function\
+-		   -ffast-math -mcpu=cortex-a55 -mtune=cortex-a55 \
+-		   -std=gnu89 \
+-		   -mllvm -polly \
+-		   -mllvm -polly-run-dce \
+-		   -mllvm -polly-run-inliner \
+-		   -mllvm -polly-opt-fusion=max \
+-		   -mllvm -polly-ast-use-context \
+-		   -mllvm -polly-vectorizer=stripmine \
+-		   -mllvm -polly-detect-keep-going \
+-		   -mllvm -polly-invariant-load-hoisting
++		   -Wno-unused-function \
++		   -std=gnu89
+ 
+ KBUILD_CPPFLAGS := -D__KERNEL__
+ KBUILD_AFLAGS_KERNEL :=
+@@ -697,8 +688,8 @@
+ LLVM_AR		:= llvm-ar
+ LLVM_DIS	:= llvm-dis
+ export LLVM_AR LLVM_DIS
+-# Set O3 optimization level for LTO
+-LDFLAGS		+= --plugin-opt=O3
++# Set O2 optimization level for LTO
++LDFLAGS		+= --plugin-opt=O2
+ endif
+ 
+ # The arch Makefile can set ARCH_{CPP,A,C}FLAGS to override the default
+@@ -785,23 +776,10 @@
+ ifdef CONFIG_CC_OPTIMIZE_FOR_SIZE
+ KBUILD_CFLAGS   += -Os
+ else
+-KBUILD_CFLAGS   += -O3
+-endif
+-
+-KBUILD_CFLAGS	+= -O3 -mtune=cortex-a55 -mcpu=cortex-a55+crc+crypto+fp16+simd+sve \
+--fomit-frame-pointer -pipe \
+--funroll-loops \
+--ftree-vectorize \
+--fforce-addr \
+-##-ftree-loop-vectorize \
+-##-Wno-attribute-alias 
+-
+-#-floop-nest-optimize -fprefetch-loop-arrays 
+-#KBUILD_CFLAGS	+= -fno-gcse  
+-#KBUILD_CFLAGS	+= -floop-strip-mine -floop-block
+-#KBUILD_CFLAGS	+= -floop-optimize -ftree-vectorize -ftracer
+-LDFLAGS		+= -O3
+-LDFLAGS += -fuse-ld=gold
++KBUILD_CFLAGS   += -O2
++endif
++
++KBUILD_CFLAGS	+= $(call cc-option,-mtune=cortex-a75.cortex-a55)
+ KBUILD_CFLAGS	+= $(call cc-option,-mabi=lp64)
+ KBUILD_AFLAGS	+= $(call cc-option,-mabi=lp64)
+ 
+--- a/drivers/gpu/msm/kgsl_pool.c
++++ b/drivers/gpu/msm/kgsl_pool.c
+@@ -83,6 +83,15 @@
+ static void
+ _kgsl_pool_add_page(struct kgsl_page_pool *pool, struct page *p)
+ {
++	/*
++	 * Sanity check to make sure we don't re-pool a page that
++	 * somebody else has a reference to.
++	 */
++	if (WARN_ON_ONCE(unlikely(page_count(p) > 1))) {
++		__free_pages(p, pool->pool_order);
++		return;
++	}
++
+ 	_kgsl_pool_zero_page(p, pool->pool_order);
+ 
+ 	spin_lock(&pool->list_lock);
+--- a/drivers/regulator/qpnp-regulator.c
++++ b/drivers/regulator/qpnp-regulator.c
+@@ -2184,6 +2184,7 @@
+ 	vreg->regmap = dev_get_regmap(pdev->dev.parent, NULL);
+ 	if (!vreg->regmap) {
+ 		dev_err(&pdev->dev, "Couldn't get parent's regmap\n");
++		kfree(vreg);
+ 		return -EINVAL;
+ 	}
+ 
+--- a/drivers/soc/qcom/msm_bus/msm_bus_fabric_adhoc.c
++++ b/drivers/soc/qcom/msm_bus/msm_bus_fabric_adhoc.c
+@@ -50,6 +50,7 @@
+ 			bus_node->lnode_list[i].lnode_ab[ACTIVE_CTX],
+ 			bus_node->lnode_list[i].lnode_ib[DUAL_CTX],
+ 			bus_node->lnode_list[i].lnode_ab[DUAL_CTX]);
++#if defined(CONFIG_TRACING) && defined(DEBUG)
+ 		trace_printk(
+ 		"[%d]:%s:Act_IB %llu Act_AB %llu Slp_IB %llu Slp_AB %llu\n",
+ 			i, bus_node->lnode_list[i].cl_name,
+@@ -57,6 +58,7 @@
+ 			bus_node->lnode_list[i].lnode_ab[ACTIVE_CTX],
+ 			bus_node->lnode_list[i].lnode_ib[DUAL_CTX],
+ 			bus_node->lnode_list[i].lnode_ab[DUAL_CTX]);
++#endif
+ 	}
+ 	off += scnprintf((buf + off), PAGE_SIZE,
+ 	"Max_Act_IB %llu Sum_Act_AB %llu Act_Util_fact %d Act_Vrail_comp %d\n",
+@@ -70,6 +72,7 @@
+ 		bus_node->node_bw[DUAL_CTX].sum_ab,
+ 		bus_node->node_bw[DUAL_CTX].util_used,
+ 		bus_node->node_bw[DUAL_CTX].vrail_used);
++#if defined(CONFIG_TRACING) && defined(DEBUG)
+ 	trace_printk(
+ 	"Max_Act_IB %llu Sum_Act_AB %llu Act_Util_fact %d Act_Vrail_comp %d\n",
+ 		bus_node->node_bw[ACTIVE_CTX].max_ib,
+@@ -82,6 +85,7 @@
+ 		bus_node->node_bw[DUAL_CTX].sum_ab,
+ 		bus_node->node_bw[DUAL_CTX].util_used,
+ 		bus_node->node_bw[DUAL_CTX].vrail_used);
++#endif
+ 	return off;
+ }
+ 

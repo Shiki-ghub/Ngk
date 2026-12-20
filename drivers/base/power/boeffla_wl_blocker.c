@@ -57,7 +57,7 @@ extern bool wl_blocker_debug;
 static void build_search_string(char *list1, char *list2)
 {
 	// store wakelock list and search string (with semicolons added at start and end)
-	sprintf(list_wl_search, ";%s;%s;", list1, list2);
+	snprintf(list_wl_search, sizeof(list_wl_search), ";%s;%s;", list1, list2);
 
 	// set flag if wakelock blocker should be active (for performance reasons)
 	if (strlen(list_wl_search) > 5)
@@ -210,7 +210,7 @@ static int boeffla_wl_blocker_init(void)
 	}
 
 	// initialize default list
-	sprintf(list_wl_default, "%s", LIST_WL_DEFAULT);
+	strlcpy(list_wl_default, LIST_WL_DEFAULT, sizeof(list_wl_default));
 	build_search_string(list_wl_default, list_wl);
 
 	// Print debug info
