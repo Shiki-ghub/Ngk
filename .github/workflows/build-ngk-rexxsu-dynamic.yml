@@ -1,0 +1,546 @@
+name: Build NGK 4.3.3 RexxSU Dynamic (Poco F1)
+
+on:
+  workflow_dispatch:
+    inputs:
+      touch_fw:
+        description: "Touch firmware variant (Poco F1 / beryllium)"
+        required: true
+        default: "10.3.7"
+        type: choice
+        options:
+          - "10.3.7"
+          - "9.1.24"
+      dts_variant:
+        description: "SELinux DTS variant"
+        required: true
+        default: "SE"
+        type: choice
+        options:
+          - SE
+          - NSE
+      fail_if_no_erofs:
+        description: "Hentikan build jika EROFS + readaround tidak ditemukan (wajib true untuk ROM EROFS)"
+        required: true
+        default: true
+        type: boolean
+      enable_droidspaces:
+        description: "Aktifkan opsi kernel non-GKI untuk Droidspaces (Namespaces, IPC, Cgroups, NAT, veth, matikan ANDROID_PARANOID_NETWORK)"
+        required: true
+        default: true
+        type: boolean
+      rexxsu_ref:
+        description: "RexxSU/KernelSU branch atau commit hash (default: rebase)"
+        required: true
+        default: "rebase"
+        type: string
+      localversion:
+        description: "Kernel LOCALVERSION (contoh: -perf)"
+        required: false
+        default: "-perf"
+        type: string
+      build_user:
+        description: "KBUILD_BUILD_USER"
+        required: true
+        default: "builder"
+        type: string
+      build_host:
+        description: "KBUILD_BUILD_HOST"
+        required: true
+        default: "mi-server"
+        type: string
+      build_timestamp:
+        description: "KBUILD_BUILD_TIMESTAMP"
+        required: true
+        default: "Tue Dec  1 08:00:00 CST 2020"
+        type: string
+
+jobs:
+  build:
+    name: Build NGK 4.3.3 RexxSU Dynamic (${{ inputs.touch_fw }} - ${{ inputs.dts_variant }})
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout NGK (${{ github.ref_name }})
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+
+      - name: Apply NGK 4.3.3 power efficiency & upstream bugfix patch
+        run: |
+          if [ -f "ngk-433-optimizations.patch" ]; then
+            git apply --check ngk-433-optimizations.patch
+            git apply ngk-433-optimizations.patch
+            echo "[PATCHED] Applied ngk-433-optimizations.patch cleanly."
+            git diff --stat -- Makefile drivers/gpu/msm/kgsl_pool.c drivers/regulator/qpnp-regulator.c drivers/soc/qcom/msm_bus/msm_bus_fabric_adhoc.c
+          fi
+
+      - name: Apply EROFS + LZ4 backport (Miru 4.9)
+        run: |
+          chmod +x backport-erofs.sh
+          bash backport-erofs.sh
+
+      - name: Check EROFS and readaround support
+        id: erofs_check
+        run: |
+          EROFS_DIR=""
+          if [ -d "fs/erofs" ]; then
+            EROFS_DIR="fs/erofs"
+          elif [ -d "drivers/staging/erofs" ]; then
+            EROFS_DIR="drivers/staging/erofs"
+          fi
+
+          if [ -z "$EROFS_DIR" ]; then
+            echo "STATUS: Driver EROFS TIDAK DITEMUKAN di fs/erofs maupun drivers/staging/erofs."
+            echo "erofs_found=false" >> "$GITHUB_OUTPUT"
+            echo "readaround_found=false" >> "$GITHUB_OUTPUT"
+            if [ "${{ inputs.fail_if_no_erofs }}" = "true" ]; then
+              echo "::error::Source kernel belum mendukung EROFS. Backport fs/erofs terlebih dahulu atau set fail_if_no_erofs=false hanya untuk uji compile."
+              exit 1
+            fi
+          else
+            echo "STATUS: Driver EROFS ditemukan di ${EROFS_DIR}"
+            echo "erofs_found=true" >> "$GITHUB_OUTPUT"
+            if grep -rn "readaround" "$EROFS_DIR"; then
+              echo "STATUS: Opsi mount cache_strategy=readaround DIDUKUNG."
+              echo "readaround_found=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "STATUS: Driver EROFS ada, tetapi cache_strategy=readaround TIDAK DITEMUKAN."
+              echo "readaround_found=false" >> "$GITHUB_OUTPUT"
+              if [ "${{ inputs.fail_if_no_erofs }}" = "true" ]; then
+                echo "::error::EROFS di source ini belum mendukung cache_strategy=readaround yang dipakai HyperOS 3."
+                exit 1
+              fi
+            fi
+          fi
+
+      - name: Install host build dependencies (Ubuntu 22.04)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc \
+            bison \
+            build-essential \
+            cpio \
+            curl \
+            flex \
+            git \
+            kmod \
+            libelf-dev \
+            libncurses5 \
+            libncurses-dev \
+            libssl-dev \
+            lld \
+            python3 \
+            python-is-python3 \
+            rsync \
+            unzip \
+            wget \
+            xz-utils \
+            zip \
+            zstd
+
+      - name: Clone Proton Clang toolchain
+        run: |
+          git clone --depth=1 https://github.com/kdrag0n/proton-clang.git "${{ runner.temp }}/proton-clang"
+          "${{ runner.temp }}/proton-clang/bin/clang" --version
+          "${{ runner.temp }}/proton-clang/bin/aarch64-linux-gnu-ld" --version
+
+      - name: Integrate RexxSU/KernelSU (legacy 4.9 via setup.sh)
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/RexxSU/KernelSU/${{ inputs.rexxsu_ref }}/kernel/setup.sh" | bash -s "${{ inputs.rexxsu_ref }}"
+
+      - name: Apply Poco F1 variants, Dynamic Partition DTS, PF_MEMSTALL, and SELinux A15 patches
+        run: |
+          cp -f "firmware/touch_fw_variant/${{ inputs.touch_fw }}"/* firmware/
+          if [ -d "arch/arm64/boot/dts/qcom/SE_NSE/${{ inputs.dts_variant }}" ]; then
+            cp -f "arch/arm64/boot/dts/qcom/SE_NSE/${{ inputs.dts_variant }}"/* arch/arm64/boot/dts/qcom/
+          fi
+
+          python3 - <<'EOF'
+          import re
+
+          # 1. Patch sdm845-xiaomi-common.dtsi: ganti blok fstab early-mount menjadi /delete-node/ fstab;
+          dts_path = "arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi"
+          with open(dts_path, "r", encoding="utf-8", errors="ignore") as f:
+              lines = f.readlines()
+
+          out = []
+          in_fstab = False
+          brace_depth = 0
+          replaced_fstab = False
+
+          for line in lines:
+              if not in_fstab and re.search(r'\bfstab\s*\{', line):
+                  in_fstab = True
+                  brace_depth = line.count("{") - line.count("}")
+                  indent = re.match(r'^(\s*)', line).group(1)
+                  out.append(f"{indent}/delete-node/ fstab;\n")
+                  replaced_fstab = True
+                  if brace_depth <= 0:
+                      in_fstab = False
+                  continue
+
+              if in_fstab:
+                  brace_depth += line.count("{") - line.count("}")
+                  if brace_depth <= 0:
+                      in_fstab = False
+                  continue
+
+              out.append(line)
+
+          if replaced_fstab:
+              with open(dts_path, "w", encoding="utf-8") as f:
+                  f.writelines(out)
+              print(f"[PATCHED] Replaced fstab block with /delete-node/ fstab; in {dts_path}")
+          else:
+              raise SystemExit(f"[ERROR] Blok fstab tidak ditemukan di {dts_path}")
+
+          # 2. Fix PF_MEMSTALL yang terhapus pada include/linux/sched.h agar CONFIG_PSI=y lolos compile
+          sched_path = "include/linux/sched.h"
+          with open(sched_path, "r", encoding="utf-8") as f:
+              sched_h = f.read()
+
+          if "PF_MEMSTALL" not in sched_h:
+              if "#define PF_PERF_CRITICAL" in sched_h:
+                  sched_h = sched_h.replace(
+                      "#define PF_PERF_CRITICAL",
+                      "#define PF_MEMSTALL\t0x01000000\t/* Stalled due to lack of memory */\n#define PF_PERF_CRITICAL",
+                      1,
+                  )
+              elif "#define PF_SWAPWRITE" in sched_h:
+                  sched_h = re.sub(
+                      r'(#define\s+PF_SWAPWRITE[^\n]*\n)',
+                      r'\1#define PF_MEMSTALL\t0x01000000\t/* Stalled due to lack of memory */\n',
+                      sched_h,
+                      count=1,
+                  )
+              else:
+                  raise SystemExit("[ERROR] Tidak menemukan anchor PF_PERF_CRITICAL/PF_SWAPWRITE di include/linux/sched.h")
+
+              with open(sched_path, "w", encoding="utf-8") as f:
+                  f.write(sched_h)
+              print(f"[PATCHED] Restored PF_MEMSTALL (0x01000000) in {sched_path}")
+          else:
+              print(f"[OK] PF_MEMSTALL sudah ada di {sched_path}")
+
+          # 3. Patch SELinux A15: ignore unknown extended permissions (upstream 900f83cf / crDroid e29ceb29)
+          selinux_path = "security/selinux/ss/services.c"
+          with open(selinux_path, "r", encoding="utf-8") as f:
+              selinux_c = f.read()
+
+          if "SELinux: unknown extended permission" not in selinux_c:
+              fn_match = re.search(
+                  r'(void\s+services_compute_xperms_decision\s*\([\s\S]*?\n\})',
+                  selinux_c,
+              )
+              if not fn_match:
+                  raise SystemExit(f"[ERROR] Fungsi services_compute_xperms_decision tidak ditemukan di {selinux_path}")
+
+              fn_body = fn_match.group(1)
+              bug_pattern = re.compile(r'([ \t]*)BUG\(\);')
+              matches = list(bug_pattern.finditer(fn_body))
+              if len(matches) != 2:
+                  raise SystemExit(
+                      f"[ERROR] Diharapkan 2 pemanggilan BUG() di services_compute_xperms_decision, ditemukan {len(matches)}"
+                  )
+
+              replacements = [
+                  'pr_warn_once(\n\t\t\t"SELinux: unknown extended permission (%u) will be ignored\\n",\n\t\t\tnode->datum.u.xperms->specified);\n\t\treturn;',
+                  'pr_warn_once("SELinux: unknown specified key (%u)\\n",\n\t\t\t     node->key.specified);',
+              ]
+
+              patched_fn = fn_body
+              for idx in (1, 0):
+                  m = matches[idx]
+                  indent = m.group(1)
+                  patched_fn = patched_fn[:m.start()] + indent + replacements[idx] + patched_fn[m.end():]
+
+              selinux_c = selinux_c[:fn_match.start()] + patched_fn + selinux_c[fn_match.end():]
+              with open(selinux_path, "w", encoding="utf-8") as f:
+                  f.write(selinux_c)
+              print(f"[PATCHED] Applied SELinux ignore unknown extended permissions (e29ceb29) in {selinux_path}")
+          else:
+              print(f"[OK] SELinux ignore unknown extended permissions sudah ada di {selinux_path}")
+
+          # 4. Patch SELinux (crDroid dd685076): Allow init exec ksud under nosuid
+          #    Mendukung domain BakaSU (u:r:ksu:s0) sekaligus fallback KSU klasik (u:r:su:s0)
+          hooks_path = "security/selinux/hooks.c"
+          with open(hooks_path, "r", encoding="utf-8") as f:
+              hooks_c = f.read()
+
+          nnp_match = re.search(
+              r'(static\s+int\s+check_nnp_nosuid\s*\([\s\S]*?\n\})',
+              hooks_c,
+          )
+          if not nnp_match:
+              raise SystemExit(f"[ERROR] Fungsi check_nnp_nosuid tidak ditemukan di {hooks_path}")
+
+          nnp_body = nnp_match.group(1)
+          if "ksu_sid" not in nnp_body and '"u:r:init:s0"' not in nnp_body:
+              anchor_match = re.search(
+                  r'(if\s*\(\s*new_tsec->sid\s*==\s*old_tsec->sid\s*\)\s*\n\s*return\s+0;[^\n]*\n)',
+                  nnp_body,
+              )
+              if not anchor_match:
+                  raise SystemExit(f"[ERROR] Anchor new_tsec->sid == old_tsec->sid tidak ditemukan di check_nnp_nosuid ({hooks_path})")
+
+              ksu_nosuid_block = (
+                  '\n#ifdef CONFIG_KSU\n'
+                  '\t{\n'
+                  '\t\tstatic u32 ksu_sid;\n'
+                  '\t\tstatic u32 su_sid;\n'
+                  '\t\tchar *secdata;\n'
+                  '\t\tu32 seclen;\n'
+                  '\t\tint error;\n'
+                  '\n'
+                  '\t\tif (!ksu_sid)\n'
+                  '\t\t\tsecurity_secctx_to_secid("u:r:ksu:s0",\n'
+                  '\t\t\t\t\t\t strlen("u:r:ksu:s0"),\n'
+                  '\t\t\t\t\t\t &ksu_sid);\n'
+                  '\t\tif (!su_sid)\n'
+                  '\t\t\tsecurity_secctx_to_secid("u:r:su:s0",\n'
+                  '\t\t\t\t\t\t strlen("u:r:su:s0"),\n'
+                  '\t\t\t\t\t\t &su_sid);\n'
+                  '\t\terror = security_secid_to_secctx(old_tsec->sid,\n'
+                  '\t\t\t\t\t\t &secdata, &seclen);\n'
+                  '\t\tif (!error) {\n'
+                  '\t\t\trc = strcmp("u:r:init:s0", secdata);\n'
+                  '\t\t\tsecurity_release_secctx(secdata, seclen);\n'
+                  '\t\t\tif (rc == 0 && ((ksu_sid && new_tsec->sid == ksu_sid) ||\n'
+                  '\t\t\t\t\t(su_sid && new_tsec->sid == su_sid)))\n'
+                  '\t\t\t\treturn 0;\n'
+                  '\t\t}\n'
+                  '\t}\n'
+                  '#endif\n'
+              )
+
+              patched_nnp = (
+                  nnp_body[:anchor_match.end()]
+                  + ksu_nosuid_block
+                  + nnp_body[anchor_match.end():]
+              )
+              hooks_c = hooks_c[:nnp_match.start()] + patched_nnp + hooks_c[nnp_match.end():]
+              with open(hooks_path, "w", encoding="utf-8") as f:
+                  f.write(hooks_c)
+              print(f"[PATCHED] Applied SELinux init exec ksud under nosuid (dd685076 + u:r:ksu:s0) in {hooks_path}")
+          else:
+              print(f"[OK] Patch SELinux allow init exec ksud under nosuid sudah ada di {hooks_path}")
+          EOF
+
+          echo "=== Verifikasi Diff DTS, sched.h, & SELinux ==="
+          git diff -- arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi include/linux/sched.h security/selinux/ss/services.c security/selinux/hooks.c
+
+      - name: Patch defconfig and compile Image.gz-dtb
+        env:
+          ARCH: arm64
+          SUBARCH: arm64
+          KBUILD_BUILD_USER: ${{ inputs.build_user }}
+          KBUILD_BUILD_HOST: ${{ inputs.build_host }}
+          KBUILD_BUILD_TIMESTAMP: ${{ inputs.build_timestamp }}
+          CLANG_DIR: ${{ runner.temp }}/proton-clang
+        run: |
+          export PATH="${CLANG_DIR}/bin:${PATH}"
+          export LD_LIBRARY_PATH="${CLANG_DIR}/lib:${LD_LIBRARY_PATH:-}"
+
+          touch .scmversion
+          make O=out ARCH=arm64 nogravity_defconfig
+
+          # Kustomisasi versi & matikan LOCALVERSION_AUTO
+          ./scripts/config --file out/.config \
+            --set-str LOCALVERSION "${{ inputs.localversion }}" \
+            --disable LOCALVERSION_AUTO
+
+          # NGK 4.3.3: Efisiensi daya + ThinLTO + optimasi performa A15/HyperOS 3
+          ./scripts/config --file out/.config \
+            --disable LTO_NONE \
+            --enable LTO_CLANG \
+            --enable THINLTO \
+            --enable WQ_POWER_EFFICIENT_DEFAULT \
+            --enable ARM64_LSE_ATOMICS \
+            --enable BPF_JIT \
+            --enable MEMCG \
+            --enable MEMCG_SWAP \
+            --enable MEMCG_SWAP_ENABLED \
+            --enable BLK_DEV_LOOP \
+            --disable ANDROID_LOW_MEMORY_KILLER \
+            --disable SCHED_AUTOGROUP \
+            --disable SCHEDSTATS \
+            --disable MSM_IDLE_STATS
+
+          # RexxSU/KernelSU legacy Linux 4.9 (tanpa manual hook; syscall table + LSM hooks)
+          ./scripts/config --file out/.config \
+            --enable KALLSYMS \
+            --enable KALLSYMS_ALL \
+            --enable KSU \
+            --enable KSU_TAMPER_SYSCALL_TABLE \
+            --disable KSU_HACK_ARM64_BRANCH_LINK \
+            --enable KSU_LSM_SECURITY_HOOKS \
+            --enable KSU_FEATURE_ADBROOT \
+            --disable KSU_DEBUG
+
+          # Retrofit Dynamic Partition (Device Mapper; dm-linear built-in di BLK_DEV_DM pada 4.9) + Android 15 / HyperOS
+          ./scripts/config --file out/.config \
+            --enable MD \
+            --enable BLK_DEV_DM \
+            --enable DM_VERITY \
+            --enable DM_SNAPSHOT \
+            --enable OVERLAY_FS \
+            --enable FUSE_FS \
+            --enable PSI \
+            --enable BPF_SYSCALL \
+            --enable CGROUP_BPF \
+            --disable PSTORE_LZ4_COMPRESS \
+            --disable SQUASHFS_LZ4 \
+            --enable CRYPTO_MANAGER_DISABLE_TESTS
+
+          # Aktifkan EROFS otomatis jika driver sudah tersedia di source
+          if [ "${{ steps.erofs_check.outputs.erofs_found }}" = "true" ]; then
+            ./scripts/config --file out/.config \
+              --enable EROFS_FS \
+              --enable EROFS_FS_XATTR \
+              --enable EROFS_FS_POSIX_ACL \
+              --enable EROFS_FS_SECURITY \
+              --enable EROFS_FS_ZIP \
+              --set-val EROFS_FS_CLUSTER_PAGE_LIMIT 1
+          fi
+
+          # Opsi kernel non-GKI resmi untuk Droidspaces (Linux 4.9 container runtime)
+          if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
+            ./scripts/config --file out/.config \
+              --enable SYSCTL \
+              --enable SYSVIPC \
+              --enable POSIX_MQUEUE \
+              --enable NAMESPACES \
+              --enable PID_NS \
+              --enable UTS_NS \
+              --enable IPC_NS \
+              --enable USER_NS \
+              --enable SECCOMP \
+              --enable SECCOMP_FILTER \
+              --enable CGROUPS \
+              --enable CGROUP_DEVICE \
+              --enable CGROUP_SCHED \
+              --enable FAIR_GROUP_SCHED \
+              --enable CGROUP_FREEZER \
+              --enable CGROUP_NET_PRIO \
+              --enable MEMCG \
+              --enable MEMCG_SWAP \
+              --enable MEMCG_SWAP_ENABLED \
+              --enable CFS_BANDWIDTH \
+              --enable CGROUP_PIDS \
+              --enable CPUSETS \
+              --enable CGROUP_CPUACCT \
+              --enable DEVTMPFS \
+              --enable TMPFS_POSIX_ACL \
+              --enable TMPFS_XATTR \
+              --enable FW_LOADER \
+              --enable FW_LOADER_USER_HELPER \
+              --enable NET_NS \
+              --enable VETH \
+              --enable BRIDGE \
+              --enable MACVLAN \
+              --enable IP_ADVANCED_ROUTER \
+              --enable IP_MULTIPLE_TABLES \
+              --enable NF_CONNTRACK \
+              --enable NF_CONNTRACK_IPV4 \
+              --enable NF_NAT \
+              --enable NF_NAT_IPV4 \
+              --enable NF_NAT_REDIRECT \
+              --enable IP_NF_IPTABLES \
+              --enable IP_NF_FILTER \
+              --enable IP_NF_MANGLE \
+              --enable IP_NF_NAT \
+              --enable IP_NF_TARGET_MASQUERADE \
+              --enable NETFILTER_XT_MATCH_ADDRTYPE \
+              --enable IPV6 \
+              --enable IPV6_MULTIPLE_TABLES \
+              --enable NF_CONNTRACK_IPV6 \
+              --enable NF_NAT_IPV6 \
+              --enable IP6_NF_IPTABLES \
+              --enable IP6_NF_FILTER \
+              --enable IP6_NF_MANGLE \
+              --enable IP6_NF_NAT \
+              --enable IP6_NF_TARGET_MASQUERADE \
+              --disable ANDROID_PARANOID_NETWORK
+          fi
+
+          make O=out ARCH=arm64 olddefconfig
+
+          echo "=== Verifikasi Flag Dynamic + EROFS + KSU ==="
+          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|BLK_DEV_LOOP|OVERLAY_FS|FUSE_FS|PSI|MEMCG|ANDROID_LOW_MEMORY_KILLER|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|ARM64_LSE_ATOMICS|SCHED_AUTOGROUP|EROFS_FS|KALLSYMS|KSU|KSU_TAMPER_SYSCALL_TABLE|KSU_LSM_SECURITY_HOOKS|KSU_HACK_ARM64_BRANCH_LINK|LTO_CLANG|THINLTO|WQ_POWER_EFFICIENT_DEFAULT|SCHEDSTATS|MSM_IDLE_STATS)" out/.config || true
+
+          if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
+            echo "=== Verifikasi Flag Droidspaces ==="
+            grep -E "CONFIG_(SYSVIPC|POSIX_MQUEUE|NAMESPACES|PID_NS|UTS_NS|IPC_NS|USER_NS|NET_NS|SECCOMP|CGROUP_DEVICE|CGROUP_FREEZER|CGROUP_NET_PRIO|MEMCG|CFS_BANDWIDTH|CGROUP_PIDS|CPUSETS|CGROUP_CPUACCT|DEVTMPFS|TMPFS_POSIX_ACL|TMPFS_XATTR|VETH|BRIDGE|MACVLAN|IP_NF_NAT|IP6_NF_NAT|IP6_NF_TARGET_MASQUERADE|ANDROID_PARANOID_NETWORK)" out/.config || true
+          fi
+
+          make -j"$(nproc --all)" O=out \
+            ARCH=arm64 \
+            CC=clang \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip \
+            CROSS_COMPILE="${CLANG_DIR}/bin/aarch64-linux-gnu-" \
+            CROSS_COMPILE_ARM32="${CLANG_DIR}/bin/arm-linux-gnueabi-"
+
+          ls -lh out/arch/arm64/boot/Image.gz-dtb
+
+      - name: Package AnyKernel3 flashable zip
+        run: |
+          git clone --depth=1 "https://github.com/${{ github.repository_owner }}/AnyKernel3.git" "${{ runner.temp }}/AnyKernel3"
+          cd "${{ runner.temp }}/AnyKernel3"
+          rm -rf .git .github README.md LICENSE
+
+          # Gunakan split_boot/flash_boot agar ramdisk first-stage init HyperOS 3 tidak dibongkar-pasang
+          sed -i 's/^dump_boot;/split_boot;/' anykernel.sh
+          sed -i 's/^write_boot;/flash_boot;/' anykernel.sh
+
+          echo "=== Cek anykernel.sh (pastikan mode split_boot/flash_boot aktif & tidak modifikasi fstab) ==="
+          grep -nE "fstab|ramdisk|block=|is_slot_device|split_boot|flash_boot|dump_boot|write_boot" anykernel.sh || true
+
+          cp "${{ github.workspace }}/out/arch/arm64/boot/Image.gz-dtb" .
+          ZIP_NAME="NGK-4.3.3-RexxSU-Dynamic-beryllium-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}-$(date +%Y%m%d-%H%M).zip"
+          zip -r9 "${{ runner.temp }}/${ZIP_NAME}" . -x '*.git*'
+          echo "ZIP_PATH=${{ runner.temp }}/${ZIP_NAME}" >> "$GITHUB_ENV"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload flashable zip & Image.gz-dtb
+        uses: actions/upload-artifact@v4
+        with:
+          name: NGK-4.3.3-RexxSU-Dynamic-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}
+          path: |
+            ${{ env.ZIP_PATH }}
+            out/arch/arm64/boot/Image.gz-dtb
+          retention-days: 14
+
+      - name: Send build to Telegram
+        if: success()
+        env:
+          BOT_API_KEY: ${{ secrets.BOT_API_KEY }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+        run: |
+          if [ -z "${BOT_API_KEY}" ] || [ -z "${CHANNEL_ID}" ]; then
+            echo "::warning::BOT_API_KEY atau CHANNEL_ID kosong, melewati upload Telegram."
+            exit 0
+          fi
+
+          CAPTION=$(cat <<EOF
+          NGK 4.3.3 RexxSU Dynamic (beryllium)
+          File: ${ZIP_NAME}
+          Touch FW: ${{ inputs.touch_fw }} | DTS: ${{ inputs.dts_variant }}
+          RexxSU Ref: ${{ inputs.rexxsu_ref }}
+          EROFS: ${{ steps.erofs_check.outputs.erofs_found }} | Droidspaces: ${{ inputs.enable_droidspaces }}
+          Run: #${{ github.run_number }}
+          EOF
+          )
+
+          curl -fsS -F document=@"${ZIP_PATH}" \
+            -F chat_id="${CHANNEL_ID}" \
+            -F caption="${CAPTION}" \
+            "https://api.telegram.org/bot${BOT_API_KEY}/sendDocument" > /dev/null
+          echo "[OK] Berhasil mengirim ${ZIP_NAME} ke Telegram."
