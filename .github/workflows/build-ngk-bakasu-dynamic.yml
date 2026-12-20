@@ -353,12 +353,20 @@ jobs:
             --set-str LOCALVERSION "${{ inputs.localversion }}" \
             --disable LOCALVERSION_AUTO
 
-          # NGK 4.3.3: Efisiensi daya + ThinLTO tanpa menurunkan performa
+          # NGK 4.3.3: Efisiensi daya + ThinLTO + optimasi performa A15/HyperOS 3
           ./scripts/config --file out/.config \
             --disable LTO_NONE \
             --enable LTO_CLANG \
             --enable THINLTO \
             --enable WQ_POWER_EFFICIENT_DEFAULT \
+            --enable ARM64_LSE_ATOMICS \
+            --enable BPF_JIT \
+            --enable MEMCG \
+            --enable MEMCG_SWAP \
+            --enable MEMCG_SWAP_ENABLED \
+            --enable BLK_DEV_LOOP \
+            --disable ANDROID_LOW_MEMORY_KILLER \
+            --disable SCHED_AUTOGROUP \
             --disable SCHEDSTATS \
             --disable MSM_IDLE_STATS
 
@@ -451,7 +459,7 @@ jobs:
           make O=out ARCH=arm64 olddefconfig
 
           echo "=== Verifikasi Flag Dynamic + EROFS + KSU ==="
-          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|OVERLAY_FS|FUSE_FS|PSI|BPF_SYSCALL|CGROUP_BPF|EROFS_FS|KSU|LTO_CLANG|THINLTO|WQ_POWER_EFFICIENT_DEFAULT|SCHEDSTATS|MSM_IDLE_STATS)" out/.config || true
+          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|BLK_DEV_LOOP|OVERLAY_FS|FUSE_FS|PSI|MEMCG|ANDROID_LOW_MEMORY_KILLER|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|ARM64_LSE_ATOMICS|SCHED_AUTOGROUP|EROFS_FS|KSU|LTO_CLANG|THINLTO|WQ_POWER_EFFICIENT_DEFAULT|SCHEDSTATS|MSM_IDLE_STATS)" out/.config || true
 
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
             echo "=== Verifikasi Flag Droidspaces ==="
