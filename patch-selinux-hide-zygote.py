@@ -3,7 +3,7 @@
 1. Mask built-in/injected `zygote -> adb_data_file` and `system_server -> system_server`
    (execmem) rules from app-UID /sys/fs/selinux/access queries.
 2. Ensure BakaSU's `initialize_fake_status()` always initializes a clean Linux < 6.10
-   status page (`version=1, enforcing=1, sequence=0, policyload=0`) even when
+   status page (`version=1, enforcing=1, deny_unknown=1, sequence=0, policyload=0`) even when
    `selinux_status_page` is not yet allocated or SELinux is still permissive at second stage.
 """
 
@@ -118,6 +118,7 @@ def patch_bakasu_fake_status(path: str) -> None:
         "    }\n"
         "    new_status->version = 1;\n"
         "    new_status->enforcing = 1;\n"
+        "    new_status->deny_unknown = 1;\n"
         "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)\n"
         "    new_status->sequence = 4;\n"
         "    new_status->policyload = 1;\n"
