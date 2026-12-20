@@ -59,6 +59,23 @@
  KBUILD_CFLAGS	+= $(call cc-option,-mabi=lp64)
  KBUILD_AFLAGS	+= $(call cc-option,-mabi=lp64)
  
+--- a/scripts/Makefile.build
++++ b/scripts/Makefile.build
+@@ -617,9 +617,11 @@
+ 
+ ifdef CONFIG_THIN_ARCHIVES
+   quiet_cmd_link_multi-y = AR      $@
+-  cmd_link_multi-y = $(update_lto_symversions) \
+-	rm -f $@; $(AR) rcSTP$(KBUILD_ARFLAGS) $@ $(link_multi_deps) \
+-	$(update_lto_symtable)
++  cmd_link_multi-y = $(file >$@.objs,$(link_multi_deps)) \
++	$(if $(CONFIG_MODVERSIONS),rm -f $@.symversions; for i in $$(cat $@.objs); do if [ -f $$i.symversions ]; then cat $$i.symversions >> $@.symversions; fi; done;) \
++	rm -f $@; $(AR) rcSTP$(KBUILD_ARFLAGS) $@ @$@.objs; \
++	$(if $(CONFIG_LTO_CLANG),mv -f $@ $@.tmp; $(LLVM_AR) rcsT$(KBUILD_ARFLAGS) $@ @$@.objs; rm -f $@.tmp;) \
++	rm -f $@.objs
+ else
+   quiet_cmd_link_multi-y = LD      $@
+   cmd_link_multi-y = $(cmd_link_multi-link)
 --- a/drivers/gpu/msm/kgsl_pool.c
 +++ b/drivers/gpu/msm/kgsl_pool.c
 @@ -83,6 +83,15 @@
