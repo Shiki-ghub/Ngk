@@ -1,4 +1,4 @@
-name: Build NGK 4.3.1 BakaSU Dynamic (Poco F1)
+name: Build NGK 4.3.3 BakaSU Dynamic (Poco F1)
 
 on:
   workflow_dispatch:
@@ -57,15 +57,24 @@ on:
 
 jobs:
   build:
-    name: Build NGK 4.3.1 Dynamic (${{ inputs.touch_fw }} - ${{ inputs.dts_variant }})
+    name: Build NGK 4.3.3 Dynamic (${{ inputs.touch_fw }} - ${{ inputs.dts_variant }})
     runs-on: ubuntu-22.04
 
     steps:
-      - name: Checkout NGK (ngk-431-bakasu)
+      - name: Checkout NGK (${{ github.ref_name }})
         uses: actions/checkout@v4
         with:
-          ref: ngk-431-bakasu
+          ref: ${{ github.ref_name }}
           fetch-depth: 1
+
+      - name: Apply NGK 4.3.3 power efficiency & upstream bugfix patch
+        run: |
+          if [ -f "ngk-433-optimizations.patch" ]; then
+            git apply --check ngk-433-optimizations.patch
+            git apply ngk-433-optimizations.patch
+            echo "[PATCHED] Applied ngk-433-optimizations.patch cleanly."
+            git diff --stat -- Makefile drivers/gpu/msm/kgsl_pool.c drivers/regulator/qpnp-regulator.c drivers/soc/qcom/msm_bus/msm_bus_fabric_adhoc.c
+          fi
 
       - name: Apply EROFS + LZ4 backport (Miru 4.9)
         run: |
@@ -344,6 +353,15 @@ jobs:
             --set-str LOCALVERSION "${{ inputs.localversion }}" \
             --disable LOCALVERSION_AUTO
 
+          # NGK 4.3.3: Efisiensi daya + ThinLTO tanpa menurunkan performa
+          ./scripts/config --file out/.config \
+            --disable LTO_NONE \
+            --enable LTO_CLANG \
+            --enable THINLTO \
+            --enable WQ_POWER_EFFICIENT_DEFAULT \
+            --disable SCHEDSTATS \
+            --disable MSM_IDLE_STATS
+
           # Retrofit Dynamic Partition (Device Mapper; dm-linear built-in di BLK_DEV_DM pada 4.9) + Android 15 / HyperOS
           ./scripts/config --file out/.config \
             --enable MD \
@@ -433,7 +451,7 @@ jobs:
           make O=out ARCH=arm64 olddefconfig
 
           echo "=== Verifikasi Flag Dynamic + EROFS + KSU ==="
-          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|OVERLAY_FS|FUSE_FS|PSI|BPF_SYSCALL|CGROUP_BPF|EROFS_FS|KSU)" out/.config || true
+          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|OVERLAY_FS|FUSE_FS|PSI|BPF_SYSCALL|CGROUP_BPF|EROFS_FS|KSU|LTO_CLANG|THINLTO|WQ_POWER_EFFICIENT_DEFAULT|SCHEDSTATS|MSM_IDLE_STATS)" out/.config || true
 
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
             echo "=== Verifikasi Flag Droidspaces ==="
@@ -443,6 +461,12 @@ jobs:
           make -j"$(nproc --all)" O=out \
             ARCH=arm64 \
             CC=clang \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip \
             CROSS_COMPILE="${CLANG_DIR}/bin/aarch64-linux-gnu-" \
             CROSS_COMPILE_ARM32="${CLANG_DIR}/bin/arm-linux-gnueabi-"
 
@@ -462,7 +486,7 @@ jobs:
           grep -nE "fstab|ramdisk|block=|is_slot_device|split_boot|flash_boot|dump_boot|write_boot" anykernel.sh || true
 
           cp "${{ github.workspace }}/out/arch/arm64/boot/Image.gz-dtb" .
-          ZIP_NAME="NGK-4.3.1-BakaSU-Dynamic-beryllium-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}-$(date +%Y%m%d-%H%M).zip"
+          ZIP_NAME="NGK-4.3.3-BakaSU-Dynamic-beryllium-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}-$(date +%Y%m%d-%H%M).zip"
           zip -r9 "${{ runner.temp }}/${ZIP_NAME}" . -x '*.git*'
           echo "ZIP_PATH=${{ runner.temp }}/${ZIP_NAME}" >> "$GITHUB_ENV"
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
@@ -470,7 +494,7 @@ jobs:
       - name: Upload flashable zip & Image.gz-dtb
         uses: actions/upload-artifact@v4
         with:
-          name: NGK-4.3.1-BakaSU-Dynamic-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}
+          name: NGK-4.3.3-BakaSU-Dynamic-${{ inputs.touch_fw }}-${{ inputs.dts_variant }}
           path: |
             ${{ env.ZIP_PATH }}
             out/arch/arm64/boot/Image.gz-dtb
@@ -488,7 +512,7 @@ jobs:
           fi
 
           CAPTION=$(cat <<EOF
-          NGK 4.3.1 BakaSU Dynamic (beryllium)
+          NGK 4.3.3 BakaSU Dynamic (beryllium)
           File: ${ZIP_NAME}
           Touch FW: ${{ inputs.touch_fw }} | DTS: ${{ inputs.dts_variant }}
           BakaSU Ref: ${{ inputs.bakasu_ref }}
