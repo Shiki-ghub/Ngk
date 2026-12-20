@@ -150,6 +150,9 @@ jobs:
       - name: Integrate RexxSU/KernelSU (legacy 4.9 via setup.sh)
         run: |
           curl -LSs "https://raw.githubusercontent.com/RexxSU/KernelSU/${{ inputs.rexxsu_ref }}/kernel/setup.sh" | bash -s "${{ inputs.rexxsu_ref }}"
+          if [ -f "patch-selinux-hide-zygote.py" ]; then
+            python3 patch-selinux-hide-zygote.py
+          fi
 
       - name: Apply Poco F1 variants, Dynamic Partition DTS, PF_MEMSTALL, and SELinux A15 patches
         run: |
