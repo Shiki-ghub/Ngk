@@ -12,15 +12,16 @@ on:
           - "10.3.7"
           - "9.1.24"
       dts_variant:
-        description: "SELinux DTS variant"
+        description: "Partition / DTS variant (wajib DYNAMIC_EROFS jika fail_if_no_erofs dicentang; SE/NSE khusus non-dynamic)"
         required: true
-        default: "SE"
+        default: "DYNAMIC_EROFS"
         type: choice
         options:
+          - DYNAMIC_EROFS
           - SE
           - NSE
       fail_if_no_erofs:
-        description: "Hentikan build jika EROFS + readaround tidak ditemukan (wajib true untuk ROM EROFS)"
+        description: "Hentikan build jika EROFS + readaround tidak ditemukan (wajib true untuk ROM Dynamic Partition EROFS)"
         required: true
         default: true
         type: boolean
@@ -61,6 +62,14 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
+      - name: Validate Partition / DTS variant
+        run: |
+          if [ "${{ inputs.fail_if_no_erofs }}" = "true" ] && [ "${{ inputs.dts_variant }}" != "DYNAMIC_EROFS" ]; then
+            echo "::error::Jika fail_if_no_erofs dicentang (ROM Dynamic Partition EROFS), dts_variant harus DYNAMIC_EROFS, bukan ${{ inputs.dts_variant }} (SE/NSE khusus non-dynamic)."
+            exit 1
+          fi
+          echo "[OK] Partition/DTS variant: ${{ inputs.dts_variant }} (fail_if_no_erofs=${{ inputs.fail_if_no_erofs }})"
+
       - name: Checkout NGK (${{ github.ref_name }})
         uses: actions/checkout@v4
         with:
@@ -156,51 +165,60 @@ jobs:
             python3 patch-selinux-hide-zygote.py
           fi
 
-      - name: Apply Poco F1 variants, Dynamic Partition DTS, PF_MEMSTALL, and SELinux A15 patches
+      - name: Apply Poco F1 variants, Partition DTS, PF_MEMSTALL, and SELinux A15 patches
+        env:
+          DTS_VARIANT: ${{ inputs.dts_variant }}
         run: |
           cp -f "firmware/touch_fw_variant/${{ inputs.touch_fw }}"/* firmware/
-          if [ -d "arch/arm64/boot/dts/qcom/SE_NSE/${{ inputs.dts_variant }}" ]; then
-            cp -f "arch/arm64/boot/dts/qcom/SE_NSE/${{ inputs.dts_variant }}"/* arch/arm64/boot/dts/qcom/
+          if [ "${DTS_VARIANT}" != "DYNAMIC_EROFS" ] && [ -d "arch/arm64/boot/dts/qcom/SE_NSE/${DTS_VARIANT}" ]; then
+            cp -f "arch/arm64/boot/dts/qcom/SE_NSE/${DTS_VARIANT}"/* arch/arm64/boot/dts/qcom/
+            echo "[DTS] Copied non-dynamic ${DTS_VARIANT} DTSI."
           fi
 
           python3 - <<'EOF'
+          import os
           import re
 
-          # 1. Patch sdm845-xiaomi-common.dtsi: ganti blok fstab early-mount menjadi /delete-node/ fstab;
+          dts_variant = os.environ.get("DTS_VARIANT", "DYNAMIC_EROFS")
+
+          # 1. Patch sdm845-xiaomi-common.dtsi: khusus DYNAMIC_EROFS, ganti blok fstab early-mount menjadi /delete-node/ fstab;
           dts_path = "arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi"
-          with open(dts_path, "r", encoding="utf-8", errors="ignore") as f:
-              lines = f.readlines()
+          if dts_variant == "DYNAMIC_EROFS":
+              with open(dts_path, "r", encoding="utf-8", errors="ignore") as f:
+                  lines = f.readlines()
 
-          out = []
-          in_fstab = False
-          brace_depth = 0
-          replaced_fstab = False
+              out = []
+              in_fstab = False
+              brace_depth = 0
+              replaced_fstab = False
 
-          for line in lines:
-              if not in_fstab and re.search(r'\bfstab\s*\{', line):
-                  in_fstab = True
-                  brace_depth = line.count("{") - line.count("}")
-                  indent = re.match(r'^(\s*)', line).group(1)
-                  out.append(f"{indent}/delete-node/ fstab;\n")
-                  replaced_fstab = True
-                  if brace_depth <= 0:
-                      in_fstab = False
-                  continue
+              for line in lines:
+                  if not in_fstab and re.search(r'\bfstab\s*\{', line):
+                      in_fstab = True
+                      brace_depth = line.count("{") - line.count("}")
+                      indent = re.match(r'^(\s*)', line).group(1)
+                      out.append(f"{indent}/delete-node/ fstab;\n")
+                      replaced_fstab = True
+                      if brace_depth <= 0:
+                          in_fstab = False
+                      continue
 
-              if in_fstab:
-                  brace_depth += line.count("{") - line.count("}")
-                  if brace_depth <= 0:
-                      in_fstab = False
-                  continue
+                  if in_fstab:
+                      brace_depth += line.count("{") - line.count("}")
+                      if brace_depth <= 0:
+                          in_fstab = False
+                      continue
 
-              out.append(line)
+                  out.append(line)
 
-          if replaced_fstab:
-              with open(dts_path, "w", encoding="utf-8") as f:
-                  f.writelines(out)
-              print(f"[PATCHED] Replaced fstab block with /delete-node/ fstab; in {dts_path}")
+              if replaced_fstab:
+                  with open(dts_path, "w", encoding="utf-8") as f:
+                      f.writelines(out)
+                  print(f"[PATCHED] Replaced fstab block with /delete-node/ fstab; in {dts_path}")
+              else:
+                  raise SystemExit(f"[ERROR] Blok fstab tidak ditemukan di {dts_path}")
           else:
-              raise SystemExit(f"[ERROR] Blok fstab tidak ditemukan di {dts_path}")
+              print(f"[SKIP] Non-dynamic variant ({dts_variant}): mempertahankan fstab bawaan {dts_variant}.")
 
           # 2. Fix PF_MEMSTALL yang terhapus pada include/linux/sched.h agar CONFIG_PSI=y lolos compile
           sched_path = "include/linux/sched.h"
