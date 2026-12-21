@@ -147,9 +147,11 @@ jobs:
           "${{ runner.temp }}/proton-clang/bin/clang" --version
           "${{ runner.temp }}/proton-clang/bin/aarch64-linux-gnu-ld" --version
 
-      - name: Integrate RexxSU/KernelSU (legacy 4.9 via setup.sh)
+      - name: Integrate RexxSU/KernelSU (legacy 4.9 via setup.sh + Full Manual Hooks)
         run: |
           curl -LSs "https://raw.githubusercontent.com/RexxSU/KernelSU/${{ inputs.rexxsu_ref }}/kernel/setup.sh" | bash -s "${{ inputs.rexxsu_ref }}"
+          python3 patch-rexxsu-manual-hooks.py
+          git diff --stat -- fs/exec.c fs/open.c fs/stat.c kernel/reboot.c security/security.c security/selinux/ss/services.c
           if [ -f "patch-selinux-hide-zygote.py" ]; then
             python3 patch-selinux-hide-zygote.py
           fi
@@ -372,14 +374,14 @@ jobs:
             --disable SCHEDSTATS \
             --disable MSM_IDLE_STATS
 
-          # RexxSU/KernelSU legacy Linux 4.9 (tanpa manual hook; syscall table + LSM hooks)
+          # RexxSU/KernelSU legacy Linux 4.9 (Full Manual Hooks: Issue #1 v2.3 + Issue #2 v2.1)
           ./scripts/config --file out/.config \
             --enable KALLSYMS \
             --enable KALLSYMS_ALL \
             --enable KSU \
-            --enable KSU_TAMPER_SYSCALL_TABLE \
+            --disable KSU_TAMPER_SYSCALL_TABLE \
             --disable KSU_HACK_ARM64_BRANCH_LINK \
-            --enable KSU_LSM_SECURITY_HOOKS \
+            --disable KSU_LSM_SECURITY_HOOKS \
             --enable KSU_FEATURE_ADBROOT \
             --disable KSU_DEBUG
 
