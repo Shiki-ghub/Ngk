@@ -1,4 +1,4 @@
-name: Build NGK 4.3.3 RexxSU Dynamic (Poco F1)
+name: "[EXPERIMENTAL - Rawan Bootloop / Tidak Stabil] Build NGK 4.3.3 RexxSU Dynamic (Poco F1)"
 
 on:
   workflow_dispatch:
@@ -25,9 +25,9 @@ on:
         default: true
         type: boolean
       enable_droidspaces:
-        description: "Aktifkan opsi kernel non-GKI untuk Droidspaces (Namespaces, IPC, Cgroups, NAT, veth, matikan ANDROID_PARANOID_NETWORK)"
+        description: "Aktifkan opsi kernel non-GKI untuk Droidspaces (default false agar tidak ikut di build normal)"
         required: true
-        default: true
+        default: false
         type: boolean
       rexxsu_ref:
         description: "RexxSU/KernelSU branch atau commit hash (default: rebase)"
@@ -57,7 +57,7 @@ on:
 
 jobs:
   build:
-    name: Build NGK 4.3.3 RexxSU Dynamic (${{ inputs.touch_fw }} - ${{ inputs.dts_variant }})
+    name: "[EXPERIMENTAL] Build NGK 4.3.3 RexxSU Dynamic (${{ inputs.touch_fw }} - ${{ inputs.dts_variant }})"
     runs-on: ubuntu-22.04
 
     steps:
@@ -535,6 +535,7 @@ jobs:
           fi
 
           CAPTION=$(cat <<EOF
+          [EXPERIMENTAL - Rawan Bootloop / Tidak Stabil]
           NGK 4.3.3 RexxSU Dynamic (beryllium)
           File: ${ZIP_NAME}
           Touch FW: ${{ inputs.touch_fw }} | DTS: ${{ inputs.dts_variant }}
