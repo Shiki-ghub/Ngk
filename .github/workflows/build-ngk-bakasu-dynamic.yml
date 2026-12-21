@@ -25,12 +25,12 @@ on:
         default: true
         type: boolean
       enable_droidspaces:
-        description: "Aktifkan opsi kernel non-GKI untuk Droidspaces (matikan jika sedang tidak dipakai agar kernel lebih ramping)"
+        description: "Aktifkan opsi kernel non-GKI untuk Droidspaces (default false agar tidak ikut di build normal/BakaSU)"
         required: true
         default: false
         type: boolean
       enable_rkp_mfr:
-        description: "Aktifkan KALLSYMS + KPROBES (tanpa FTRACE) dan build rkpvb.ko untuk RKP-Mfr-Auto-Match"
+        description: "[EXPERIMENTAL - Tidak stabil / rawan kernel panic & bootloop di Linux 4.9] Aktifkan KALLSYMS + KPROBES (tanpa FTRACE) dan build rkpvb.ko untuk RKP-Mfr-Auto-Match"
         required: true
         default: false
         type: boolean
@@ -461,7 +461,7 @@ jobs:
               --disable ANDROID_PARANOID_NETWORK
           fi
 
-          # Opsi kernel ringan untuk rkpvb.ko (RKP-Mfr-Auto-Match): KALLSYMS + KPROBES tanpa FTRACE
+          # [EXPERIMENTAL] Opsi kernel untuk rkpvb.ko (RKP-Mfr-Auto-Match): KALLSYMS + KPROBES tanpa FTRACE
           if [ "${{ inputs.enable_rkp_mfr }}" = "true" ]; then
             ./scripts/config --file out/.config \
               --enable KALLSYMS \
@@ -482,7 +482,7 @@ jobs:
           fi
 
           if [ "${{ inputs.enable_rkp_mfr }}" = "true" ]; then
-            echo "=== Verifikasi Flag RKP-Mfr-Auto-Match (rkpvb.ko) ==="
+            echo "=== Verifikasi Flag RKP-Mfr-Auto-Match (rkpvb.ko - EXPERIMENTAL) ==="
             grep -E "CONFIG_(KALLSYMS|KPROBES|MODULES|MODULE_UNLOAD|PERF_EVENTS|HAVE_HW_BREAKPOINT|FTRACE|FUNCTION_TRACER|MODULE_SIG)" out/.config || true
           fi
 
@@ -500,7 +500,7 @@ jobs:
 
           ls -lh out/arch/arm64/boot/Image.gz-dtb
 
-      - name: Build rkpvb.ko (RKP-Mfr-Auto-Match)
+      - name: Build rkpvb.ko (RKP-Mfr-Auto-Match - EXPERIMENTAL)
         if: inputs.enable_rkp_mfr
         env:
           ARCH: arm64
@@ -590,7 +590,7 @@ jobs:
           File: ${ZIP_NAME}
           Touch FW: ${{ inputs.touch_fw }} | DTS: ${{ inputs.dts_variant }}
           BakaSU Ref: ${{ inputs.bakasu_ref }}
-          EROFS: ${{ steps.erofs_check.outputs.erofs_found }} | Droidspaces: ${{ inputs.enable_droidspaces }} | RKP-Mfr: ${{ inputs.enable_rkp_mfr }}
+          EROFS: ${{ steps.erofs_check.outputs.erofs_found }} | Droidspaces: ${{ inputs.enable_droidspaces }} | RKP-Mfr (EXP): ${{ inputs.enable_rkp_mfr }}
           Run: #${{ github.run_number }}
           EOF
           )
@@ -604,7 +604,7 @@ jobs:
           if [ "${{ inputs.enable_rkp_mfr }}" = "true" ] && [ -f "out/rkpvb.ko" ]; then
             curl -fsS -F document=@"out/rkpvb.ko" \
               -F chat_id="${CHANNEL_ID}" \
-              -F caption="rkpvb.ko untuk ${ZIP_NAME} (pasang via RKP-Mfr-Auto-Match WebUI -> Settings -> Install a file)" \
+              -F caption="[EXPERIMENTAL - Rawan Panic/Reboot di 4.9] rkpvb.ko untuk ${ZIP_NAME}" \
               "https://api.telegram.org/bot${BOT_API_KEY}/sendDocument" > /dev/null
             echo "[OK] Berhasil mengirim out/rkpvb.ko ke Telegram."
           fi
