@@ -25,9 +25,14 @@ on:
         default: true
         type: boolean
       enable_droidspaces:
-        description: "Aktifkan opsi kernel non-GKI untuk Droidspaces (Namespaces, IPC, Cgroups, NAT, veth, matikan ANDROID_PARANOID_NETWORK)"
+        description: "Aktifkan opsi kernel non-GKI untuk Droidspaces (matikan jika sedang tidak dipakai agar kernel lebih ramping)"
         required: true
-        default: true
+        default: false
+        type: boolean
+      enable_rkp_mfr:
+        description: "Aktifkan KALLSYMS + KPROBES (tanpa FTRACE) dan build rkpvb.ko untuk RKP-Mfr-Auto-Match"
+        required: true
+        default: false
         type: boolean
       bakasu_ref:
         description: "BakaSU branch atau commit hash (contoh: main, 963810b7, 07ca95c7)"
@@ -456,6 +461,16 @@ jobs:
               --disable ANDROID_PARANOID_NETWORK
           fi
 
+          # Opsi kernel ringan untuk rkpvb.ko (RKP-Mfr-Auto-Match): KALLSYMS + KPROBES tanpa FTRACE
+          if [ "${{ inputs.enable_rkp_mfr }}" = "true" ]; then
+            ./scripts/config --file out/.config \
+              --enable KALLSYMS \
+              --enable KALLSYMS_ALL \
+              --enable KPROBES \
+              --disable FTRACE \
+              --disable FUNCTION_TRACER
+          fi
+
           make O=out ARCH=arm64 olddefconfig
 
           echo "=== Verifikasi Flag Dynamic + EROFS + KSU ==="
@@ -464,6 +479,11 @@ jobs:
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
             echo "=== Verifikasi Flag Droidspaces ==="
             grep -E "CONFIG_(SYSVIPC|POSIX_MQUEUE|NAMESPACES|PID_NS|UTS_NS|IPC_NS|USER_NS|NET_NS|SECCOMP|CGROUP_DEVICE|CGROUP_FREEZER|CGROUP_NET_PRIO|MEMCG|CFS_BANDWIDTH|CGROUP_PIDS|CPUSETS|CGROUP_CPUACCT|DEVTMPFS|TMPFS_POSIX_ACL|TMPFS_XATTR|VETH|BRIDGE|MACVLAN|IP_NF_NAT|IP6_NF_NAT|IP6_NF_TARGET_MASQUERADE|ANDROID_PARANOID_NETWORK)" out/.config || true
+          fi
+
+          if [ "${{ inputs.enable_rkp_mfr }}" = "true" ]; then
+            echo "=== Verifikasi Flag RKP-Mfr-Auto-Match (rkpvb.ko) ==="
+            grep -E "CONFIG_(KALLSYMS|KPROBES|MODULES|MODULE_UNLOAD|PERF_EVENTS|HAVE_HW_BREAKPOINT|FTRACE|FUNCTION_TRACER|MODULE_SIG)" out/.config || true
           fi
 
           make -j"$(nproc --all)" O=out \
@@ -479,6 +499,43 @@ jobs:
             CROSS_COMPILE_ARM32="${CLANG_DIR}/bin/arm-linux-gnueabi-"
 
           ls -lh out/arch/arm64/boot/Image.gz-dtb
+
+      - name: Build rkpvb.ko (RKP-Mfr-Auto-Match)
+        if: inputs.enable_rkp_mfr
+        env:
+          ARCH: arm64
+          SUBARCH: arm64
+          KBUILD_BUILD_USER: ${{ inputs.build_user }}
+          KBUILD_BUILD_HOST: ${{ inputs.build_host }}
+          KBUILD_BUILD_TIMESTAMP: ${{ inputs.build_timestamp }}
+          CLANG_DIR: ${{ runner.temp }}/proton-clang
+        run: |
+          export PATH="${CLANG_DIR}/bin:${PATH}"
+          export LD_LIBRARY_PATH="${CLANG_DIR}/lib:${LD_LIBRARY_PATH:-}"
+
+          git clone --depth=1 https://github.com/Najip/RKP-Mfr-Auto-Match.git "${{ runner.temp }}/RKP-Mfr-Auto-Match"
+          rm -rf "${{ runner.temp }}/rkpvb-mod"
+          cp -r "${{ runner.temp }}/RKP-Mfr-Auto-Match/lkm/kernel" "${{ runner.temp }}/rkpvb-mod"
+
+          make -j"$(nproc --all)" O=out \
+            ARCH=arm64 \
+            CC=clang \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip \
+            CROSS_COMPILE="${CLANG_DIR}/bin/aarch64-linux-gnu-" \
+            CROSS_COMPILE_ARM32="${CLANG_DIR}/bin/arm-linux-gnueabi-" \
+            M="${{ runner.temp }}/rkpvb-mod" \
+            modules
+
+          llvm-strip --strip-debug "${{ runner.temp }}/rkpvb-mod/rkpvb.ko" || true
+          cp "${{ runner.temp }}/rkpvb-mod/rkpvb.ko" out/rkpvb.ko
+          ls -lh out/rkpvb.ko
+          echo "=== Modinfo rkpvb.ko ==="
+          llvm-objcopy -O binary -j .modinfo out/rkpvb.ko /dev/stdout 2>/dev/null | tr '\0' '\n' | grep -E '^(vermagic|name|license)=' || true
 
       - name: Package AnyKernel3 flashable zip
         run: |
@@ -506,6 +563,7 @@ jobs:
           path: |
             ${{ env.ZIP_PATH }}
             out/arch/arm64/boot/Image.gz-dtb
+            out/rkpvb.ko
           retention-days: 14
 
       - name: Send build to Telegram
@@ -524,7 +582,7 @@ jobs:
           File: ${ZIP_NAME}
           Touch FW: ${{ inputs.touch_fw }} | DTS: ${{ inputs.dts_variant }}
           BakaSU Ref: ${{ inputs.bakasu_ref }}
-          EROFS: ${{ steps.erofs_check.outputs.erofs_found }} | Droidspaces: ${{ inputs.enable_droidspaces }}
+          EROFS: ${{ steps.erofs_check.outputs.erofs_found }} | Droidspaces: ${{ inputs.enable_droidspaces }} | RKP-Mfr: ${{ inputs.enable_rkp_mfr }}
           Run: #${{ github.run_number }}
           EOF
           )
@@ -534,3 +592,11 @@ jobs:
             -F caption="${CAPTION}" \
             "https://api.telegram.org/bot${BOT_API_KEY}/sendDocument" > /dev/null
           echo "[OK] Berhasil mengirim ${ZIP_NAME} ke Telegram."
+
+          if [ "${{ inputs.enable_rkp_mfr }}" = "true" ] && [ -f "out/rkpvb.ko" ]; then
+            curl -fsS -F document=@"out/rkpvb.ko" \
+              -F chat_id="${CHANNEL_ID}" \
+              -F caption="rkpvb.ko untuk ${ZIP_NAME} (pasang via RKP-Mfr-Auto-Match WebUI -> Settings -> Install a file)" \
+              "https://api.telegram.org/bot${BOT_API_KEY}/sendDocument" > /dev/null
+            echo "[OK] Berhasil mengirim out/rkpvb.ko ke Telegram."
+          fi
