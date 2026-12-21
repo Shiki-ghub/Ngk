@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """
-Apply RexxSU/KernelSU Full Manual Hooks (Issue #1 v2.3 + Issue #2 v2.1)
-and expose policy_rwlock for Linux 4.9 (Poco F1 / NGK 4.3.3).
+Apply RexxSU/KernelSU Full Manual Hooks (Issue #1 v2.3 + Issue #2 v2.1),
+expose policy_rwlock for Linux 4.9, and apply Linux 4.9 stability fixes:
+- Move ksu_add_shit_to_list() out of pause_machine() in rules.c to prevent
+  IPI + hazard-pointer / mutex deadlock when Zygisk injects sepolicy rules.
+- Force selinuxfs f_op hijack path instead of live ARM64 branch patching in
+  selinux_hide_arm64.c for ThinLTO 4.9 stability.
+- Set fake_status->version = 1 and fake_status->deny_unknown = 1 in
+  selinux_hide.c so DirtySepolicy reports clean on Linux 4.9.
 
 Designed to run inside build-ngk-rexxsu-dynamic.yml without modifying the
 permanent kernel source tree shared with BakaSU.
@@ -9,7 +15,6 @@ permanent kernel source tree shared with BakaSU.
 
 from pathlib import Path
 import re
-import sys
 
 
 def patch_file(rel_path: str, marker: str, pattern: str, replacement: str, label: str) -> None:
@@ -25,6 +30,14 @@ def patch_file(rel_path: str, marker: str, pattern: str, replacement: str, label
         raise SystemExit(f"[ERROR] Gagal menemukan anchor untuk {label} di {rel_path}")
     p.write_text(new_text, encoding="utf-8")
     print(f"[PATCHED] {label} -> {rel_path}")
+
+
+def find_ksu_file(subpath: str) -> str:
+    for base in ("drivers/kernelsu", "KernelSU/kernel"):
+        cand = Path(base) / subpath
+        if cand.is_file():
+            return str(cand)
+    raise SystemExit(f"[ERROR] File driver RexxSU tidak ditemukan: {subpath}")
 
 
 def main() -> None:
@@ -240,7 +253,74 @@ def main() -> None:
         "security_setprocattr hook",
     )
 
-    print("[DONE] Semua manual hooks RexxSU (Issue #1 v2.3 + Issue #2 v2.1 + policy_rwlock) berhasil diterapkan.")
+    # =========================================================================
+    # 3. RexxSU Linux 4.9 Stability Fixes (Zygisk sepolicy deadlock + f_op)
+    # =========================================================================
+
+    # 3a. rules.c: move ksu_add_shit_to_list() out of pause_machine()
+    rules_path = find_ksu_file("selinux/rules.c")
+    patch_file(
+        rules_path,
+        "/* NGK: defer ksu_add_shit_to_list outside pause_machine */",
+        (
+            r"(static int handle_sepolicy_fn\(void \*data\)[\s\S]*?else \{\n\s*success_cmd_count\+\+;\n)"
+            r"\s*ksu_add_shit_to_list\(header\.cmd, args\);\n"
+            r"([\s\S]*?reset_avc_cache\(get_latest_granting_inc\(\)\);\n)(\s*return success_cmd_count;)"
+        ),
+        (
+            r"\1"
+            "\t\t\t/* NGK: defer ksu_add_shit_to_list outside pause_machine */\n"
+            r"\2"
+            "\t{\n"
+            "\t\tstruct sepol_batch_cursor h_cursor = {\n"
+            "\t\t\t.cur = payload,\n"
+            "\t\t\t.end = payload + (size_t)data_len,\n"
+            "\t\t};\n"
+            "\t\twhile (h_cursor.cur < h_cursor.end) {\n"
+            "\t\t\tstruct sepol_data h_hdr;\n"
+            "\t\t\tconst char *h_args[KSU_SEPOLICY_MAX_ARGS] = { 0 };\n"
+            "\t\t\tint h_argc;\n"
+            "\t\t\tu32 h_idx;\n"
+            "\n"
+            "\t\t\tif (sepol_read_cmd_header(&h_cursor, &h_hdr) < 0)\n"
+            "\t\t\t\tbreak;\n"
+            "\t\t\th_argc = sepol_expected_argc(h_hdr.cmd);\n"
+            "\t\t\tif (h_argc < 0 || h_argc > KSU_SEPOLICY_MAX_ARGS)\n"
+            "\t\t\t\tbreak;\n"
+            "\t\t\tfor (h_idx = 0; h_idx < (u32)h_argc; h_idx++) {\n"
+            "\t\t\t\tif (sepol_read_string(&h_cursor, &h_args[h_idx]) < 0)\n"
+            "\t\t\t\t\tbreak;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (h_idx == (u32)h_argc)\n"
+            "\t\t\t\tksu_add_shit_to_list(h_hdr.cmd, h_args);\n"
+            "\t\t}\n"
+            "\t}\n"
+            r"\3"
+        ),
+        "defer ksu_add_shit_to_list outside pause_machine (fix 4.9 deadlock)",
+    )
+
+    # 3b. selinux_hide_arm64.c: disable live ARM64 branch patching on 4.9 ThinLTO -> use f_op hijack
+    sh_arm64_path = find_ksu_file("feature/selinux_hide_arm64.c")
+    patch_file(
+        sh_arm64_path,
+        "NGK: force f_op selinux_hide on 4.9",
+        r"^#if defined\(CONFIG_ARM64\) && defined\(CONFIG_KALLSYMS\)",
+        "#if 0 && defined(CONFIG_ARM64) && defined(CONFIG_KALLSYMS) /* NGK: force f_op selinux_hide on 4.9 */",
+        "force selinuxfs f_op hijack in selinux_hide_arm64.c",
+    )
+
+    # 3c. selinux_hide.c: ensure fake_status sets version=1 and deny_unknown=1 on Linux 4.9
+    sh_c_path = find_ksu_file("feature/selinux_hide.c")
+    patch_file(
+        sh_c_path,
+        "fake_status->deny_unknown = 1;",
+        r"(\tfake_status->enforcing = 1;\n)",
+        "\tfake_status->version = 1;\n\tfake_status->enforcing = 1;\n\tfake_status->deny_unknown = 1;\n",
+        "set fake_status version=1 & deny_unknown=1 in selinux_hide.c",
+    )
+
+    print("[DONE] Semua manual hooks & perbaikan Linux 4.9 RexxSU berhasil diterapkan.")
 
 
 if __name__ == "__main__":
