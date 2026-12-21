@@ -517,6 +517,7 @@ jobs:
           rm -rf "${{ runner.temp }}/rkpvb-mod"
           cp -r "${{ runner.temp }}/RKP-Mfr-Auto-Match/lkm/kernel" "${{ runner.temp }}/rkpvb-mod"
 
+          # Nonaktifkan LTO & PIC khusus untuk .ko agar Clang tidak menghasilkan relokasi GOT (311: R_AARCH64_ADR_GOT_PAGE) yang tidak didukung loader Linux 4.9
           make -j"$(nproc --all)" O=out \
             ARCH=arm64 \
             CC=clang \
@@ -526,6 +527,7 @@ jobs:
             OBJCOPY=llvm-objcopy \
             OBJDUMP=llvm-objdump \
             STRIP=llvm-strip \
+            CFLAGS_MODULE="-fno-lto -fvisibility=default -fno-pic -fno-pie" \
             CROSS_COMPILE="${CLANG_DIR}/bin/aarch64-linux-gnu-" \
             CROSS_COMPILE_ARM32="${CLANG_DIR}/bin/arm-linux-gnueabi-" \
             M="${{ runner.temp }}/rkpvb-mod" \
@@ -536,6 +538,12 @@ jobs:
           ls -lh out/rkpvb.ko
           echo "=== Modinfo rkpvb.ko ==="
           llvm-objcopy -O binary -j .modinfo out/rkpvb.ko /dev/stdout 2>/dev/null | tr '\0' '\n' | grep -E '^(vermagic|name|license)=' || true
+          echo "=== Verifikasi Relokasi AArch64 (pastikan tanpa GOT 311/312) ==="
+          llvm-readelf -r out/rkpvb.ko | grep -oE 'R_AARCH64_[A-Z0-9_]+' | sort | uniq -c || true
+          if llvm-readelf -r out/rkpvb.ko | grep -qE 'R_AARCH64_.*GOT'; then
+            echo "::error::rkpvb.ko masih mengandung relokasi GOT (tidak didukung Linux 4.9)."
+            exit 1
+          fi
 
       - name: Package AnyKernel3 flashable zip
         run: |
