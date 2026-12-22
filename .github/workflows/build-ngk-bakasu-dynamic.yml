@@ -25,6 +25,11 @@ on:
         required: true
         default: true
         type: boolean
+      hide_vendor_sepolicy:
+        description: "Blokir baca /vendor/etc/selinux/vendor_sepolicy.cil & vendor_file_contexts untuk app (UID >= 10000) agar jejak LineageOS tidak terdeteksi"
+        required: true
+        default: true
+        type: boolean
       enable_droidspaces:
         description: "Aktifkan opsi kernel non-GKI untuk Droidspaces (default false agar tidak ikut di build normal/BakaSU)"
         required: true
@@ -169,6 +174,7 @@ jobs:
       - name: Apply Poco F1 variants, Partition DTS, PF_MEMSTALL, and SELinux A15 patches
         env:
           DTS_VARIANT: ${{ inputs.dts_variant }}
+          HIDE_VENDOR_SEPOLICY: ${{ inputs.hide_vendor_sepolicy }}
         run: |
           cp -f "firmware/touch_fw_variant/${{ inputs.touch_fw }}"/* firmware/
           if [ "${DTS_VARIANT}" != "DYNAMIC_EROFS" ] && [ -d "arch/arm64/boot/dts/qcom/SE_NSE/${DTS_VARIANT}" ]; then
@@ -181,6 +187,7 @@ jobs:
           import re
 
           dts_variant = os.environ.get("DTS_VARIANT", "DYNAMIC_EROFS")
+          hide_vendor_sepolicy = os.environ.get("HIDE_VENDOR_SEPOLICY", "false") == "true"
 
           # 1. Patch sdm845-xiaomi-common.dtsi: khusus DYNAMIC_EROFS, ganti blok fstab early-mount menjadi /delete-node/ fstab;
           dts_path = "arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi"
@@ -351,10 +358,51 @@ jobs:
               print(f"[PATCHED] Applied SELinux init exec ksud under nosuid (dd685076 + u:r:ksu:s0) in {hooks_path}")
           else:
               print(f"[OK] Patch SELinux allow init exec ksud under nosuid sudah ada di {hooks_path}")
+
+          # 5. Opsional: blokir baca selinux/vendor_sepolicy.cil & selinux/vendor_file_contexts untuk app (UID >= 10000)
+          if hide_vendor_sepolicy:
+              namei_path = "fs/namei.c"
+              with open(namei_path, "r", encoding="utf-8") as f:
+                  namei_c = f.read()
+
+              if "vendor_sepolicy.cil" not in namei_c:
+                  may_open_match = re.search(
+                      r'(static\s+int\s+may_open\s*\([\s\S]*?\n\})',
+                      namei_c,
+                  )
+                  if not may_open_match:
+                      raise SystemExit(f"[ERROR] Fungsi may_open tidak ditemukan di {namei_path}")
+
+                  may_open_body = may_open_match.group(1)
+                  perm_anchor = "\terror = inode_permission2(mnt, inode, MAY_OPEN | acc_mode);\n"
+                  if perm_anchor not in may_open_body:
+                      raise SystemExit(f"[ERROR] Anchor inode_permission2 tidak ditemukan di may_open ({namei_path})")
+
+                  hide_block = (
+                      '\tif (unlikely(S_ISREG(inode->i_mode) &&\n'
+                      '\t\t     dentry->d_name.name[0] == \'v\' &&\n'
+                      '\t\t     current_fsuid().val >= 10000)) {\n'
+                      '\t\tconst char *fname = (const char *)dentry->d_name.name;\n'
+                      '\t\tif ((!strcmp(fname, "vendor_sepolicy.cil") ||\n'
+                      '\t\t     !strcmp(fname, "vendor_file_contexts")) &&\n'
+                      '\t\t    dentry->d_parent &&\n'
+                      '\t\t    !strcmp((const char *)dentry->d_parent->d_name.name, "selinux"))\n'
+                      '\t\t\treturn -EACCES;\n'
+                      '\t}\n\n'
+                  )
+                  patched_may_open = may_open_body.replace(perm_anchor, hide_block + perm_anchor, 1)
+                  namei_c = namei_c[:may_open_match.start()] + patched_may_open + namei_c[may_open_match.end():]
+                  with open(namei_path, "w", encoding="utf-8") as f:
+                      f.write(namei_c)
+                  print(f"[PATCHED] Blocked app (UID >= 10000) open for selinux/vendor_sepolicy.cil & vendor_file_contexts in {namei_path}")
+              else:
+                  print(f"[OK] Patch hide_vendor_sepolicy sudah ada di {namei_path}")
+          else:
+              print("[SKIP] hide_vendor_sepolicy=false: fs/namei.c tidak dipatch.")
           EOF
 
-          echo "=== Verifikasi Diff DTS, sched.h, & SELinux ==="
-          git diff -- arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi include/linux/sched.h security/selinux/ss/services.c security/selinux/hooks.c
+          echo "=== Verifikasi Diff DTS, sched.h, SELinux, & fs/namei.c ==="
+          git diff -- arch/arm64/boot/dts/qcom/sdm845-xiaomi-common.dtsi include/linux/sched.h security/selinux/ss/services.c security/selinux/hooks.c fs/namei.c
 
       - name: Patch defconfig and compile Image.gz-dtb
         env:
@@ -615,7 +663,7 @@ jobs:
           File: ${ZIP_NAME}
           Touch FW: ${{ inputs.touch_fw }} | DTS: ${{ inputs.dts_variant }}
           BakaSU Ref: ${{ inputs.bakasu_ref }}
-          EROFS: ${{ steps.erofs_check.outputs.erofs_found }} | Droidspaces: ${{ inputs.enable_droidspaces }} | RKP-Mfr (EXP): ${{ inputs.enable_rkp_mfr }}
+          EROFS: ${{ steps.erofs_check.outputs.erofs_found }} | HideVendorSEPolicy: ${{ inputs.hide_vendor_sepolicy }} | Droidspaces: ${{ inputs.enable_droidspaces }} | RKP-Mfr (EXP): ${{ inputs.enable_rkp_mfr }}
           Run: #${{ github.run_number }}
           EOF
           )
