@@ -95,6 +95,16 @@ jobs:
             git diff --stat -- Makefile drivers/gpu/msm/kgsl_pool.c drivers/regulator/qpnp-regulator.c drivers/soc/qcom/msm_bus/msm_bus_fabric_adhoc.c
           fi
 
+      - name: Apply Droidspaces 4.9 userns raw socket patch (Unprivileged IPv4/IPv6)
+        if: inputs.enable_droidspaces
+        run: |
+          if [ -f "droidspaces-userns-raw-socket.patch" ]; then
+            git apply --check droidspaces-userns-raw-socket.patch
+            git apply droidspaces-userns-raw-socket.patch
+            echo "[PATCHED] Applied droidspaces-userns-raw-socket.patch cleanly."
+            git diff --stat -- net/ipv4/af_inet.c net/ipv6/af_inet6.c
+          fi
+
       - name: Apply EROFS + LZ4 backport (Miru 4.9)
         run: |
           chmod +x backport-erofs.sh
