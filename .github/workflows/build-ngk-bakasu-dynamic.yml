@@ -36,9 +36,9 @@ on:
         default: true
         type: boolean
       nomount_ref:
-        description: "NoMount tag/branch/commit (kosong = tag rilis terbaru, contoh: v2.4.0, master, dev)"
+        description: "NoMount branch/tag/commit (default: master yang sudah berisi fix compat Linux 4.9)"
         required: false
-        default: ""
+        default: "master"
         type: string
       enable_droidspaces:
         description: "Aktifkan opsi kernel non-GKI untuk Droidspaces (default false agar tidak ikut di build normal/BakaSU)"
