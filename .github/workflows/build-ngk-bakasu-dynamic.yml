@@ -30,6 +30,16 @@ on:
         required: true
         default: true
         type: boolean
+      enable_nomount:
+        description: "Integrasikan NoMount (maxsteeel/nomount) built-in ke kernel (CONFIG_NOMOUNT=y) untuk VFS path redirection tanpa mount"
+        required: true
+        default: true
+        type: boolean
+      nomount_ref:
+        description: "NoMount tag/branch/commit (kosong = tag rilis terbaru, contoh: v2.4.0, master, dev)"
+        required: false
+        default: ""
+        type: string
       enable_droidspaces:
         description: "Aktifkan opsi kernel non-GKI untuk Droidspaces (default false agar tidak ikut di build normal/BakaSU)"
         required: true
@@ -180,6 +190,16 @@ jobs:
         run: |
           chmod +x setup-bakasu.sh
           bash setup-bakasu.sh "${{ inputs.bakasu_ref }}"
+
+      - name: Integrate NoMount (maxsteeel/nomount)
+        if: inputs.enable_nomount
+        run: |
+          if [ -n "${{ inputs.nomount_ref }}" ]; then
+            curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/setup.sh | bash -s -- "${{ inputs.nomount_ref }}"
+          else
+            curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/setup.sh | bash -s
+          fi
+          ls -la fs/nomount/
 
       - name: Apply Poco F1 variants, Partition DTS, PF_MEMSTALL, and SELinux A15 patches
         env:
@@ -480,6 +500,16 @@ jobs:
               --set-val EROFS_FS_CLUSTER_PAGE_LIMIT 1
           fi
 
+          # NoMount (VFS path redirection built-in, maxsteeel/nomount)
+          if [ "${{ inputs.enable_nomount }}" = "true" ]; then
+            ./scripts/config --file out/.config \
+              --enable KEYS \
+              --enable NOMOUNT
+          else
+            ./scripts/config --file out/.config \
+              --disable NOMOUNT
+          fi
+
           # Opsi kernel non-GKI resmi untuk Droidspaces (Linux 4.9 container runtime)
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
             ./scripts/config --file out/.config \
@@ -559,7 +589,7 @@ jobs:
           make O=out ARCH=arm64 olddefconfig
 
           echo "=== Verifikasi Flag Dynamic + EROFS + KSU ==="
-          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|BLK_DEV_LOOP|OVERLAY_FS|TMPFS_XATTR|TMPFS_POSIX_ACL|FUSE_FS|PSI|MEMCG|ANDROID_LOW_MEMORY_KILLER|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|ARM64_LSE_ATOMICS|SCHED_AUTOGROUP|EROFS_FS|KSU|LTO_CLANG|THINLTO|JUMP_LABEL|WQ_POWER_EFFICIENT_DEFAULT|SCHEDSTATS|MSM_IDLE_STATS)" out/.config || true
+          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|BLK_DEV_LOOP|OVERLAY_FS|TMPFS_XATTR|TMPFS_POSIX_ACL|FUSE_FS|PSI|MEMCG|ANDROID_LOW_MEMORY_KILLER|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|ARM64_LSE_ATOMICS|SCHED_AUTOGROUP|EROFS_FS|KSU|NOMOUNT|LTO_CLANG|THINLTO|JUMP_LABEL|WQ_POWER_EFFICIENT_DEFAULT|SCHEDSTATS|MSM_IDLE_STATS)" out/.config || true
 
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
             echo "=== Verifikasi Flag Droidspaces ==="
@@ -675,7 +705,7 @@ jobs:
           File: ${ZIP_NAME}
           Touch FW: ${{ inputs.touch_fw }} | DTS: ${{ inputs.dts_variant }}
           BakaSU Ref: ${{ inputs.bakasu_ref }}
-          EROFS: ${{ steps.erofs_check.outputs.erofs_found }} | HideVendorSEPolicy: ${{ inputs.hide_vendor_sepolicy }} | Droidspaces: ${{ inputs.enable_droidspaces }} | RKP-Mfr (EXP): ${{ inputs.enable_rkp_mfr }}
+          EROFS: ${{ steps.erofs_check.outputs.erofs_found }} | HideVendorSEPolicy: ${{ inputs.hide_vendor_sepolicy }} | NoMount: ${{ inputs.enable_nomount }} | Droidspaces: ${{ inputs.enable_droidspaces }} | RKP-Mfr (EXP): ${{ inputs.enable_rkp_mfr }}
           Run: #${{ github.run_number }}
           EOF
           )
