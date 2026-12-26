@@ -459,6 +459,8 @@ jobs:
             --enable DM_VERITY \
             --enable DM_SNAPSHOT \
             --enable OVERLAY_FS \
+            --enable TMPFS_XATTR \
+            --enable TMPFS_POSIX_ACL \
             --enable FUSE_FS \
             --enable PSI \
             --enable BPF_SYSCALL \
@@ -557,7 +559,7 @@ jobs:
           make O=out ARCH=arm64 olddefconfig
 
           echo "=== Verifikasi Flag Dynamic + EROFS + KSU ==="
-          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|BLK_DEV_LOOP|OVERLAY_FS|FUSE_FS|PSI|MEMCG|ANDROID_LOW_MEMORY_KILLER|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|ARM64_LSE_ATOMICS|SCHED_AUTOGROUP|EROFS_FS|KSU|LTO_CLANG|THINLTO|JUMP_LABEL|WQ_POWER_EFFICIENT_DEFAULT|SCHEDSTATS|MSM_IDLE_STATS)" out/.config || true
+          grep -E "CONFIG_(BLK_DEV_DM|DM_VERITY|DM_SNAPSHOT|BLK_DEV_LOOP|OVERLAY_FS|TMPFS_XATTR|TMPFS_POSIX_ACL|FUSE_FS|PSI|MEMCG|ANDROID_LOW_MEMORY_KILLER|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|ARM64_LSE_ATOMICS|SCHED_AUTOGROUP|EROFS_FS|KSU|LTO_CLANG|THINLTO|JUMP_LABEL|WQ_POWER_EFFICIENT_DEFAULT|SCHEDSTATS|MSM_IDLE_STATS)" out/.config || true
 
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
             echo "=== Verifikasi Flag Droidspaces ==="
